@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.api.dependencies import get_gemini_provider, get_storage_adapter
+from backend.api.dependencies import get_provider_registry, get_storage_adapter
 from backend.api.v1.router import api_v1_router
 from backend.config import Settings, get_settings
 from backend.models.schemas import ErrorResponse, HealthResponse, ReadinessResponse
@@ -71,14 +71,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/ready", response_model=ReadinessResponse, tags=["Health"])
     def ready() -> ReadinessResponse:
         adapter = get_storage_adapter(cfg)
-        gemini = get_gemini_provider(cfg)
+        registry = get_provider_registry(cfg)
         storage_ok = adapter.health_check()
-        ai_configured = gemini.is_configured()
+        ai_configured = registry.is_live_ai_enabled()
         return ReadinessResponse(
             ready=storage_ok,
             storage_backend=cfg.storage_backend,
             storage_ok=storage_ok,
-            ai_provider="gemini" if ai_configured else "deterministic",
+            ai_provider=cfg.ai_provider if ai_configured else "deterministic",
             ai_configured=ai_configured,
         )
 

@@ -1,11 +1,5 @@
-import { RoutePlaceholder } from "@/components/RoutePlaceholder";
+import { redirect } from "next/navigation";
 
-export default function AuditPage() {
-  return (
-    <RoutePlaceholder
-      title="Audit"
-      route="/audit"
-      endpointHint="GET /api/v1/audit"
-    />
-  );
+export default function AuditRedirectPage() {
+  redirect("/reports");
 }

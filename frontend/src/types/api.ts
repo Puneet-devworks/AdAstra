@@ -89,17 +89,57 @@ export interface AllocationItem {
   allocation_usd: number;
 }
 
+export interface GuardrailConfig {
+  guardrail_id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  locked: boolean;
+  rule_type: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface ProviderCatalogResponse {
+  active_provider: string;
+  live_ai_enabled: boolean;
+  providers: Array<{
+    provider_id: string;
+    display_name: string;
+    adapter_kind: string;
+    active: boolean;
+    configured: boolean;
+    supported_models: string[];
+    capabilities: Record<string, boolean>;
+  }>;
+}
+
+export interface ReportSummaryResponse {
+  decisions: OptimizationDecision[];
+  ai_usage_ledger: Array<Record<string, unknown>>;
+  usage_summary: Record<string, unknown>;
+  available_reports: Array<{ report_type: string; formats: string[] }>;
+}
+
+export interface ImportHistoryResponse {
+  imports: Array<Record<string, unknown>>;
+}
+
 export interface OptimizationDecision {
   decision_id: string;
   case_id: string;
   campaign_id: string;
   request_fingerprint: string;
   execution_mode: ExecutionModeType;
-  source_type: CreativeSourceType;
+  source_type: string;
+  provider_used: string;
+  model_used?: string | null;
+  used_fallback: boolean;
   objective: ObjectiveType;
   budget_usd: number;
   allocations: AllocationItem[];
   unallocated_budget_usd: number;
+  projected_outcomes?: number | null;
+  projected_net_value_usd?: number | null;
   decision_metrics: Record<string, unknown>;
   creative_recommendations: Array<Record<string, unknown>>;
   comparisons: Array<Record<string, unknown>>;
@@ -107,6 +147,7 @@ export interface OptimizationDecision {
   rationale: string;
   validation_passed: boolean;
   validation_errors: string[];
+  rejected_candidates: Array<Record<string, unknown>>;
   created_at: string;
 }
 

@@ -2,11 +2,15 @@ import type {
   Campaign,
   DashboardSummaryResponse,
   ErrorResponse,
+  GuardrailConfig,
   HealthResponse,
+  ImportHistoryResponse,
   OptimizationDecision,
   OptimizeRequest,
   OptimizeResponse,
+  ProviderCatalogResponse,
   ReadinessResponse,
+  ReportSummaryResponse,
   SystemCapabilitiesResponse,
 } from "@/types/api";
 
@@ -78,8 +82,50 @@ export class AdAstraApiClient {
     return this.request<SystemCapabilitiesResponse>("/api/v1/system/capabilities");
   }
 
-  getDashboardSummary(): Promise<DashboardSummaryResponse> {
-    return this.request<DashboardSummaryResponse>("/api/v1/dashboard/summary");
+  listProviders(): Promise<ProviderCatalogResponse> {
+    return this.request<ProviderCatalogResponse>("/api/v1/system/providers");
+  }
+
+  getDashboardSummary(params?: {
+    start_date?: string;
+    end_date?: string;
+    as_of?: string;
+  }): Promise<DashboardSummaryResponse> {
+    const qs = new URLSearchParams();
+    if (params?.start_date) qs.set("start_date", params.start_date);
+    if (params?.end_date) qs.set("end_date", params.end_date);
+    if (params?.as_of) qs.set("as_of", params.as_of);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<DashboardSummaryResponse>(`/api/v1/dashboard/summary${suffix}`);
+  }
+
+  listGuardrails(): Promise<{ guardrails: GuardrailConfig[] }> {
+    return this.request<{ guardrails: GuardrailConfig[] }>("/api/v1/guardrails");
+  }
+
+  updateGuardrail(
+    guardrailId: string,
+    payload: { enabled?: boolean; parameters?: Record<string, unknown> }
+  ): Promise<GuardrailConfig> {
+    return this.request<GuardrailConfig>(`/api/v1/guardrails/${guardrailId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getReports(limit = 50): Promise<ReportSummaryResponse> {
+    return this.request<ReportSummaryResponse>(`/api/v1/reports?limit=${limit}`);
+  }
+
+  getReportExportUrl(
+    reportType: "performance" | "optimization" | "experiment" | "audit",
+    format: "csv" | "pdf" = "csv"
+  ): string {
+    return `${this.baseUrl}/api/v1/reports/${reportType}/export?format=${format}`;
+  }
+
+  listImportHistory(limit = 50): Promise<ImportHistoryResponse> {
+    return this.request<ImportHistoryResponse>(`/api/v1/data-sources/imports?limit=${limit}`);
   }
 
   listCampaigns(): Promise<{ campaigns: Campaign[]; total: number }> {

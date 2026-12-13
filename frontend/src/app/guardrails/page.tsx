@@ -1,11 +1,5 @@
-import { RoutePlaceholder } from "@/components/RoutePlaceholder";
+import { redirect } from "next/navigation";
 
-export default function GuardrailsPage() {
-  return (
-    <RoutePlaceholder
-      title="Guardrails"
-      route="/guardrails"
-      endpointHint="GET /api/v1/guardrails"
-    />
-  );
+export default function GuardrailsRedirectPage() {
+  redirect("/settings/guardrails");
 }

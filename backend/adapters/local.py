@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -22,8 +23,17 @@ from backend.models.domain import (
 from demo.synthetic_data import build_synthetic_dataset
 
 
+MANDATORY_LOCKED_GUARDRAILS = frozenset({
+    "gr_cutoff",
+    "gr_creative",
+    "gr_shared_cap",
+    "gr_indivisible",
+    "gr_net_value",
+})
+
+
 class LocalStorageAdapter(StorageAdapter):
-    """Thread-safe local adapter using SQLite for decisions/usage/imports and synthetic demo fixtures."""
+    """Thread-safe local adapter using SQLite for decisions, guardrails, observations, imports & evidence."""
 
     def __init__(self, db_path: str | Path = ":memory:", seed_demo: bool = True) -> None:
         self._db_path = str(db_path)
@@ -52,14 +62,7 @@ class LocalStorageAdapter(StorageAdapter):
                 "guardrails": [],
             }
         )
-        self._imported_requests: list[dict[str, Any]] = []
-        self._guardrails: dict[str, GuardrailConfig] = {
-            g["guardrail_id"]: GuardrailConfig(**g) for g in self._dataset["guardrails"]
-        }
-        self._observations: dict[str, CreativeObservation] = {
-            o["observation_id"]: CreativeObservation(**o)
-            for o in self._dataset["creative_observations"]
-        }
+        self._seed_and_load_persisted_state()
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -69,6 +72,7 @@ class LocalStorageAdapter(StorageAdapter):
                     decision_id TEXT PRIMARY KEY,
                     case_id TEXT NOT NULL,
                     request_fingerprint TEXT NOT NULL,
+                    validation_passed INTEGER NOT NULL DEFAULT 1,
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
@@ -80,9 +84,90 @@ class LocalStorageAdapter(StorageAdapter):
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS guardrails (
+                    guardrail_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS creative_observations (
+                    observation_id TEXT PRIMARY KEY,
+                    ad_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS imported_requests (
+                    case_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS imported_evidence (
+                    record_key TEXT PRIMARY KEY,
+                    record_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS import_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             self._conn.commit()
+
+    def _seed_and_load_persisted_state(self) -> None:
+        with self._lock:
+            # 1. Guardrails: seed defaults if missing, then load all from SQLite
+            for g in self._dataset.get("guardrails", []):
+                g_copy = dict(g)
+                g_copy["locked"] = g_copy["guardrail_id"] in MANDATORY_LOCKED_GUARDRAILS
+                existing = self._conn.execute(
+                    "SELECT 1 FROM guardrails WHERE guardrail_id = ?", (g_copy["guardrail_id"],)
+                ).fetchone()
+                if not existing:
+                    self._conn.execute(
+                        "INSERT INTO guardrails (guardrail_id, payload_json) VALUES (?, ?)",
+                        (g_copy["guardrail_id"], json.dumps(g_copy)),
+                    )
+
+            # 2. Creative observations: seed defaults if missing
+            for o in self._dataset.get("creative_observations", []):
+                existing = self._conn.execute(
+                    "SELECT 1 FROM creative_observations WHERE observation_id = ?", (o["observation_id"],)
+                ).fetchone()
+                if not existing:
+                    self._conn.execute(
+                        "INSERT INTO creative_observations (observation_id, ad_id, payload_json) VALUES (?, ?, ?)",
+                        (o["observation_id"], o["ad_id"], json.dumps(o)),
+                    )
+
+            # 3. Load persisted imported evidence into in-memory dataset overlay
+            ev_rows = self._conn.execute("SELECT record_type, payload_json FROM imported_evidence").fetchall()
+            for r in ev_rows:
+                self._apply_evidence_record_locked(r["record_type"], json.loads(r["payload_json"]))
+
+            self._conn.commit()
+
+    def _apply_evidence_record_locked(self, record_type: str, payload: dict[str, Any]) -> None:
+        table_map = {
+            "campaign": ("campaigns", "campaign_id"),
+            "scope": ("scopes", "scope_id"),
+            "ad": ("ads", "ad_id"),
+            "delivery": ("deliveries", "delivery_id"),
+            "outcome_report": ("outcome_reports", "report_id"),
+            "secondary_report": ("secondary_reports", "report_id"),
+        }
+        if record_type not in table_map:
+            return
+        ds_key, id_field = table_map[record_type]
+        items: list[dict[str, Any]] = self._dataset[ds_key]
+        rec_id = payload.get(id_field)
+        for idx, existing in enumerate(items):
+            if existing.get(id_field) == rec_id:
+                items[idx] = payload
+                return
+        items.append(payload)
 
     def health_check(self) -> bool:
         try:
@@ -151,17 +236,25 @@ class LocalStorageAdapter(StorageAdapter):
         return results
 
     def list_creative_observations(self, ad_id: str | None = None) -> list[CreativeObservation]:
-        obs = list(self._observations.values())
+        with self._lock:
+            rows = self._conn.execute("SELECT payload_json FROM creative_observations").fetchall()
+        obs = [CreativeObservation.model_validate_json(r["payload_json"]) for r in rows]
         if ad_id is not None:
             obs = [o for o in obs if o.ad_id == ad_id]
         return obs
 
     def save_creative_observation(self, obs: CreativeObservation) -> None:
         with self._lock:
-            self._observations[obs.observation_id] = obs
+            self._conn.execute(
+                "INSERT OR REPLACE INTO creative_observations (observation_id, ad_id, payload_json) VALUES (?, ?, ?)",
+                (obs.observation_id, obs.ad_id, obs.model_dump_json()),
+            )
+            self._conn.commit()
 
     def list_guardrails(self) -> list[GuardrailConfig]:
-        return list(self._guardrails.values())
+        with self._lock:
+            rows = self._conn.execute("SELECT payload_json FROM guardrails ORDER BY guardrail_id").fetchall()
+        return [GuardrailConfig.model_validate_json(r["payload_json"]) for r in rows]
 
     def update_guardrail(
         self,
@@ -171,20 +264,32 @@ class LocalStorageAdapter(StorageAdapter):
         parameters: dict[str, Any] | None = None,
     ) -> GuardrailConfig | None:
         with self._lock:
-            g = self._guardrails.get(guardrail_id)
-            if g is None:
+            row = self._conn.execute(
+                "SELECT payload_json FROM guardrails WHERE guardrail_id = ?", (guardrail_id,)
+            ).fetchone()
+            if not row:
                 return None
+            g = GuardrailConfig.model_validate_json(row["payload_json"])
+            if g.locked and enabled is False:
+                raise ValueError(f"Mandatory safety guardrail '{guardrail_id}' cannot be disabled.")
             updated = g.model_copy(
                 update={
                     "enabled": enabled if enabled is not None else g.enabled,
                     "parameters": {**g.parameters, **(parameters or {})},
                 }
             )
-            self._guardrails[guardrail_id] = updated
+            self._conn.execute(
+                "UPDATE guardrails SET payload_json = ? WHERE guardrail_id = ?",
+                (updated.model_dump_json(), guardrail_id),
+            )
+            self._conn.commit()
             return updated
 
     def list_demo_requests(self) -> list[dict[str, Any]]:
-        return [dict(r) for r in self._dataset["demo_requests"]] + [dict(r) for r in self._imported_requests]
+        with self._lock:
+            rows = self._conn.execute("SELECT payload_json FROM imported_requests").fetchall()
+        imported = [json.loads(r["payload_json"]) for r in rows]
+        return [dict(r) for r in self._dataset["demo_requests"]] + imported
 
     def get_demo_request(self, case_id: str) -> dict[str, Any] | None:
         for r in self.list_demo_requests():
@@ -194,15 +299,69 @@ class LocalStorageAdapter(StorageAdapter):
 
     def save_imported_requests(self, rows: list[dict[str, Any]]) -> int:
         with self._lock:
-            existing_ids = {r["case_id"] for r in self._imported_requests}
             added = 0
             for r in rows:
                 cid = str(r["case_id"])
-                if cid not in existing_ids:
-                    self._imported_requests.append(dict(r))
-                    existing_ids.add(cid)
-                    added += 1
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO imported_requests (case_id, payload_json) VALUES (?, ?)",
+                    (cid, json.dumps(r)),
+                )
+                added += 1
+            self._conn.commit()
             return added
+
+    def save_imported_evidence(self, records: list[dict[str, Any]]) -> int:
+        """Atomically persist campaign/scope/ad/delivery/outcome/secondary evidence records."""
+        with self._lock:
+            try:
+                count = 0
+                for rec in records:
+                    rtype = str(rec["record_type"])
+                    rkey = f"{rtype}:{rec['record_id']}"
+                    payload = rec["payload"]
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO imported_evidence (record_key, record_type, payload_json) VALUES (?, ?, ?)",
+                        (rkey, rtype, json.dumps(payload)),
+                    )
+                    self._apply_evidence_record_locked(rtype, payload)
+                    count += 1
+                self._conn.commit()
+                return count
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def record_import_history(self, entry: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO import_history (payload_json, created_at) VALUES (?, ?)",
+                (json.dumps(entry), str(entry.get("created_at", ""))),
+            )
+            self._conn.commit()
+
+    def list_import_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM import_history ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def get_state_revision(self, campaign_id: str) -> dict[str, str]:
+        guardrails = [g.model_dump() for g in self.list_guardrails()]
+        observations = [o.model_dump() for o in self.list_creative_observations()]
+        ev_payload = {
+            "scopes": [s for s in self._dataset["scopes"] if s.get("campaign_id") == campaign_id],
+            "ads": [a for a in self._dataset["ads"] if a.get("campaign_id") == campaign_id],
+            "deliveries": [d for d in self._dataset["deliveries"] if d.get("campaign_id") == campaign_id],
+            "ad_limits": self._dataset["ad_limits"],
+            "outcome_reports": self._dataset["outcome_reports"],
+            "secondary_reports": self._dataset["secondary_reports"],
+        }
+        return {
+            "guardrails_hash": hashlib.sha256(json.dumps(guardrails, sort_keys=True).encode()).hexdigest()[:12],
+            "observations_hash": hashlib.sha256(json.dumps(observations, sort_keys=True).encode()).hexdigest()[:12],
+            "evidence_hash": hashlib.sha256(json.dumps(ev_payload, sort_keys=True).encode()).hexdigest()[:12],
+        }
 
     def build_case_context(self, request: dict[str, Any]) -> dict[str, Any]:
         cid = str(request["campaign_id"])
@@ -213,7 +372,8 @@ class LocalStorageAdapter(StorageAdapter):
             "title": camp.title if camp else cid,
             "content": camp.brief_content if camp else "",
         }
-        obs_by_sha = {o.sha256: o.observation_text for o in self._observations.values()}
+        observations = self.list_creative_observations()
+        obs_by_sha = {o.sha256: o.observation_text for o in observations}
         return build_case_context_from_records(
             request,
             campaign_brief=brief,
@@ -232,13 +392,15 @@ class LocalStorageAdapter(StorageAdapter):
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO decisions (decision_id, case_id, request_fingerprint, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO decisions
+                (decision_id, case_id, request_fingerprint, validation_passed, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     decision.decision_id,
                     decision.case_id,
                     decision.request_fingerprint,
+                    1 if decision.validation_passed else 0,
                     decision.model_dump_json(),
                     decision.created_at,
                 ),
@@ -258,7 +420,11 @@ class LocalStorageAdapter(StorageAdapter):
     def get_decision_by_fingerprint(self, fingerprint: str) -> OptimizationDecision | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT payload_json FROM decisions WHERE request_fingerprint = ? ORDER BY created_at DESC LIMIT 1",
+                """
+                SELECT payload_json FROM decisions
+                WHERE request_fingerprint = ? AND validation_passed = 1
+                ORDER BY created_at DESC LIMIT 1
+                """,
                 (fingerprint,),
             ).fetchone()
         if not row:

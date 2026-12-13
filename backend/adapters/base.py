@@ -82,6 +82,22 @@ class StorageAdapter(ABC):
         """Persist imported CSV optimization requests."""
 
     @abstractmethod
+    def save_imported_evidence(self, records: list[dict[str, Any]]) -> int:
+        """Atomically persist imported campaign/performance evidence records."""
+
+    @abstractmethod
+    def record_import_history(self, entry: dict[str, Any]) -> None:
+        """Persist a CSV import audit entry."""
+
+    @abstractmethod
+    def list_import_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List CSV import history."""
+
+    @abstractmethod
+    def get_state_revision(self, campaign_id: str) -> dict[str, str]:
+        """Return deterministic hashes of guardrails, observations, and evidence for cache invalidation."""
+
+    @abstractmethod
     def build_case_context(self, request: dict[str, Any]) -> dict[str, Any]:
         """Build cutoff-enforced engine context for a given request."""
 

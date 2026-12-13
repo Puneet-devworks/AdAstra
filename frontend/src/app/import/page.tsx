@@ -1,11 +1,5 @@
-import { RoutePlaceholder } from "@/components/RoutePlaceholder";
+import { redirect } from "next/navigation";
 
-export default function ImportPage() {
-  return (
-    <RoutePlaceholder
-      title="Import"
-      route="/import"
-      endpointHint="POST /api/v1/imports/csv"
-    />
-  );
+export default function ImportRedirectPage() {
+  redirect("/settings/data-sources");
 }

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import math
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.models.domain import (
     ABComparison,
@@ -102,8 +104,27 @@ class OptimizeRequestSchema(BaseModel):
     incentive_cost_usd: float = Field(default=0.0, ge=0)
     use_live_ai: bool = Field(
         default=False,
-        description="If true and server-side GEMINI_API_KEY is configured, runs live Gemini planning; otherwise deterministic.",
+        description="If true and server-side AI is explicitly enabled, runs live AI planning; otherwise deterministic.",
     )
+
+    @field_validator("as_of")
+    @classmethod
+    def _validate_calendar_date(cls, v: str) -> str:
+        dt.date.fromisoformat(v)
+        return v
+
+    @field_validator("budget_usd", "secondary_limit_pct", "outcome_value_usd", "incentive_cost_usd")
+    @classmethod
+    def _validate_finite(cls, v: float | None) -> float | None:
+        if v is not None and not math.isfinite(v):
+            raise ValueError("Numeric value must be finite")
+        return v
+
+    @field_validator("as_of")
+    @classmethod
+    def _validate_exp_date(cls, v: str) -> str:
+        dt.date.fromisoformat(v)
+        return v
 
     model_config = {
         "json_schema_extra": {
@@ -130,7 +151,7 @@ class OptimizeResponseSchema(BaseModel):
     decision: OptimizationDecision
     cache_hit: bool = False
     execution_mode: ExecutionModeType
-    source_type: CreativeSourceType
+    source_type: str
 
 
 class DecisionListResponse(BaseModel):
@@ -152,6 +173,12 @@ class ExperimentFeasibilityRequest(BaseModel):
     campaign_id: str
     question: str = Field(..., min_length=5)
     as_of: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    @field_validator("as_of")
+    @classmethod
+    def _validate_exp_date(cls, v: str) -> str:
+        dt.date.fromisoformat(v)
+        return v
 
     model_config = {
         "json_schema_extra": {
@@ -193,5 +220,23 @@ class CsvImportResponse(BaseModel):
     filename: str
     row_count: int
     imported_cases: int
+    import_kind: str = "requests"
     errors: list[str] = Field(default_factory=list)
     preview: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ImportHistoryResponse(BaseModel):
+    imports: list[dict[str, Any]]
+
+
+class ProviderCatalogResponse(BaseModel):
+    active_provider: str
+    live_ai_enabled: bool
+    providers: list[dict[str, Any]]
+
+
+class ReportSummaryResponse(BaseModel):
+    decisions: list[OptimizationDecision]
+    ai_usage_ledger: list[dict[str, Any]]
+    usage_summary: dict[str, Any]
+    available_reports: list[dict[str, Any]]

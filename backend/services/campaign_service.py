@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from backend.adapters.base import StorageAdapter
 from backend.engine.creative_auth import evaluate_creative_authorization
 from backend.engine.feasibility import evaluate_experiment_feasibility
-from backend.models.domain import (
-    ABComparison,
-    Campaign,
-    CreativeObservation,
-    GuardrailConfig,
-)
+from backend.models.domain import ABComparison, GuardrailConfig
 from backend.models.schemas import (
     CampaignDetailResponse,
     CreativeListResponse,
@@ -27,37 +23,75 @@ class CampaignService:
     def __init__(self, adapter: StorageAdapter) -> None:
         self._adapter = adapter
 
-    def get_dashboard_summary(self) -> DashboardSummaryResponse:
+    def get_dashboard_summary(
+        self,
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        as_of: str = "2026-10-15",
+    ) -> DashboardSummaryResponse:
         campaigns = self._adapter.list_campaigns()
         ads = self._adapter.list_ads()
         scopes = self._adapter.list_scopes()
         decisions = self._adapter.list_decisions(limit=100)
-        deliveries = self._adapter.list_deliveries()
+        demo_reqs = {r["campaign_id"]: r for r in self._adapter.list_demo_requests()}
 
-        total_spend = round(sum(float(d.get("spend_usd", 0.0)) for d in deliveries), 2)
-
-        # Compute confirmed outcomes across campaigns using context builder
+        total_spend = 0.0
         total_outcomes = 0
+        total_net_value = 0.0
+        has_net_value = False
         trends: list[dict[str, Any]] = []
+        daily_buckets: dict[str, dict[str, Any]] = defaultdict(
+            lambda: {"date": "", "spend_usd": 0.0, "confirmed_outcomes": 0}
+        )
+
         for camp in campaigns:
+            req_meta = demo_reqs.get(camp.campaign_id, {})
+            outcome_val = req_meta.get("outcome_value_usd")
+            incentive_val = float(req_meta.get("incentive_cost_usd") or 0.0)
             ctx = self._adapter.build_case_context({
                 "case_id": f"dash_{camp.campaign_id}",
                 "campaign_id": camp.campaign_id,
                 "question": "",
-                "budget_usd": 100.0,
+                "budget_usd": float(req_meta.get("budget_usd") or 100.0),
                 "objective": camp.objective,
-                "as_of": "2026-10-15",
+                "as_of": as_of,
                 "success_event": camp.success_event,
                 "secondary_metric": camp.secondary_metric,
                 "secondary_operator": camp.secondary_operator,
                 "secondary_limit_pct": camp.secondary_limit_pct,
+                "outcome_value_usd": outcome_val,
+                "incentive_cost_usd": incentive_val,
             })
-            camp_spend = sum(float(d["spend_usd"]) for d in ctx.get("deliveries", []))
+
+            camp_dels = [
+                d
+                for d in ctx.get("deliveries", [])
+                if (not start_date or d["delivery_date"] >= start_date)
+                and (not end_date or d["delivery_date"] <= end_date)
+            ]
+            camp_spend = sum(float(d["spend_usd"]) for d in camp_dels)
             camp_outcomes = sum(
-                int(p["qualifying_outcomes"])
-                for p in ctx.get("aggregated_pairs", [])
-                if p.get("qualifying_outcomes") is not None
+                int(d["qualifying_outcomes"])
+                for d in camp_dels
+                if d.get("qualifying_outcomes") is not None
             )
+            for d in camp_dels:
+                dt_str = d["delivery_date"]
+                daily_buckets[dt_str]["date"] = dt_str
+                daily_buckets[dt_str]["spend_usd"] = round(
+                    daily_buckets[dt_str]["spend_usd"] + float(d["spend_usd"]), 2
+                )
+                if d.get("qualifying_outcomes") is not None:
+                    daily_buckets[dt_str]["confirmed_outcomes"] += int(d["qualifying_outcomes"])
+
+            camp_net_value: float | None = None
+            if outcome_val is not None and camp_spend > 0:
+                camp_net_value = round(camp_outcomes * (float(outcome_val) - incentive_val) - camp_spend, 2)
+                total_net_value += camp_net_value
+                has_net_value = True
+
+            total_spend += camp_spend
             total_outcomes += camp_outcomes
             trends.append({
                 "campaign_id": camp.campaign_id,
@@ -66,9 +100,12 @@ class CampaignService:
                 "spend_usd": round(camp_spend, 2),
                 "confirmed_outcomes": camp_outcomes,
                 "cost_per_outcome_usd": round(camp_spend / camp_outcomes, 2) if camp_outcomes > 0 else None,
+                "net_value_usd": camp_net_value,
             })
 
+        total_spend = round(total_spend, 2)
         avg_cpo = round(total_spend / total_outcomes, 2) if total_outcomes > 0 else None
+        time_series = [daily_buckets[k] for k in sorted(daily_buckets.keys())]
 
         return DashboardSummaryResponse(
             total_campaigns=len(campaigns),
@@ -78,7 +115,17 @@ class CampaignService:
             total_historical_spend_usd=total_spend,
             total_confirmed_outcomes=total_outcomes,
             avg_cost_per_outcome_usd=avg_cpo,
-            performance_trends=trends,
+            performance_trends=[
+                *trends,
+                {
+                    "summary_meta": True,
+                    "as_of": as_of,
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "total_net_value_usd": round(total_net_value, 2) if has_net_value else None,
+                    "time_series": time_series,
+                },
+            ],
             scenario_coverage=[
                 "cost_per_outcome",
                 "max_confirmed_outcomes",
@@ -94,15 +141,27 @@ class CampaignService:
             ],
         )
 
-    def get_campaign_detail(self, campaign_id: str) -> CampaignDetailResponse | None:
+    def get_campaign_detail(self, campaign_id: str, as_of: str = "2026-10-15") -> CampaignDetailResponse | None:
         camp = self._adapter.get_campaign(campaign_id)
         if camp is None:
             return None
+        ctx = self._adapter.build_case_context({
+            "case_id": f"detail_{campaign_id}",
+            "campaign_id": campaign_id,
+            "question": "",
+            "budget_usd": 100.0,
+            "objective": camp.objective,
+            "as_of": as_of,
+            "success_event": camp.success_event,
+            "secondary_metric": camp.secondary_metric,
+            "secondary_operator": camp.secondary_operator,
+            "secondary_limit_pct": camp.secondary_limit_pct,
+        })
         return CampaignDetailResponse(
             campaign=camp,
             scopes=self._adapter.list_scopes(campaign_id),
             ads=self._adapter.list_ads(campaign_id),
-            deliveries=self._adapter.list_deliveries(campaign_id),
+            deliveries=ctx.get("deliveries", []),
         )
 
     def get_creatives_and_eligibility(self, ad_id: str | None = None) -> CreativeListResponse:
@@ -131,6 +190,8 @@ class CampaignService:
                     "scope_id": sid,
                     "status": res.get("status", "verified"),
                     "reasons": res.get("reasons", []),
+                    "served_duration_ms": res.get("served_duration_ms"),
+                    "media_format": res.get("media_format"),
                 })
         return CreativeListResponse(observations=observations, eligibility_summary=eligibility)
 
@@ -153,7 +214,27 @@ class CampaignService:
             "secondary_operator": camp.secondary_operator,
             "secondary_limit_pct": camp.secondary_limit_pct,
         })
-        return evaluate_experiment_feasibility(ctx)
+        raw = evaluate_experiment_feasibility(ctx)
+        slots = raw.get("slots") or []
+        rec = raw.get("recommended_slot")
+        feasible = bool(
+            rec is not None
+            and rec.get("fits_budget", True)
+            and rec.get("fits_deadline", True)
+        )
+        return {
+            "campaign_id": req.campaign_id,
+            "as_of": req.as_of,
+            "has_signed_test_terms": bool(raw.get("has_signed_test_terms")),
+            "feasible": feasible,
+            "recommended_slot": rec,
+            "slots": slots,
+            "decision_criteria": {
+                "requires_signed_terms": True,
+                "requires_budget_fit": True,
+                "requires_settlement_before_deadline": True,
+            },
+        }
 
     def list_guardrails(self) -> list[GuardrailConfig]:
         return self._adapter.list_guardrails()

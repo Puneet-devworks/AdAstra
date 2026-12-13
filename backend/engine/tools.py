@@ -9,9 +9,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from google import genai
-from google.genai import types
-
 from backend.engine.governor import (
     FATAL_ERROR_CATEGORIES,
     FatalApiError,
@@ -21,6 +18,7 @@ from backend.engine.governor import (
     estimate_usage_cost,
 )
 from backend.engine.ledger import ApiAttemptLedger
+from backend.providers.llm_client import LLMClient, UnsupportedModalityError
 
 
 ENGINE_DIR = Path(__file__).resolve().parent
@@ -106,7 +104,7 @@ def is_media_cached(sha256: str, model_name: str) -> bool:
 
 def observe_media_file(
     media_info: dict[str, str],
-    client: genai.Client,
+    client: LLMClient,
     model_name: str,
     governor: UsageGovernor | None = None,
     estimate_cost_fn: Any = None,
@@ -179,23 +177,30 @@ def observe_media_file(
             else None
         )
         try:
-            resp = client.models.generate_content(
+            caps = client.capabilities(model_name)
+            is_video = mime.startswith("video/")
+            if (is_video and not caps.video) or (not is_video and not caps.images):
+                raise UnsupportedModalityError(
+                    f"Provider '{client.provider_name}' model '{model_name}' does not support {mime}."
+                )
+            resp = client.inspect_media(
+                prompt=MEDIA_INSPECTION_PROMPT,
+                media_bytes=data,
+                mime_type=mime,
                 model=model_name,
-                contents=[MEDIA_INSPECTION_PROMPT, types.Part.from_bytes(data=data, mime_type=mime)],
-                config=types.GenerateContentConfig(
-                    temperature=MEDIA_TEMPERATURE,
-                    max_output_tokens=MEDIA_MAX_OUTPUT_TOKENS,
-                    thinking_config=types.ThinkingConfig(thinking_budget=MEDIA_THINKING_BUDGET),
-                ),
+                max_output_tokens=MEDIA_MAX_OUTPUT_TOKENS,
+                thinking_budget=MEDIA_THINKING_BUDGET,
             )
-            usage = extract_usage(resp, model_name, "media_inspection")
+            usage = resp.usage.to_engine_dict()
+            usage.update({"model": model_name, "provider": client.provider_name, "operation": "media_inspection"})
             if governor and res is not None:
-                cost = estimate_cost_fn(usage) if estimate_cost_fn else estimate_usage_cost(usage)
+                cost = estimate_cost_fn(usage) if estimate_cost_fn else usage.get("estimated_cost_usd")
                 governor.reconcile(res, usage, actual_cost_usd=cost, failed=False)
             if ledger is not None:
                 ledger.record_attempt(
                     attempt_id=attempt_id,
                     case_id=case_id,
+                    provider=client.provider_name,
                     model=model_name,
                     operation_type="media_inspection",
                     attempt_number=1,
@@ -270,8 +275,8 @@ class CaseToolbox:
     def __init__(
         self,
         ctx: dict[str, Any],
-        client: genai.Client | None = None,
-        model_name: str = "gemini-3.5-flash",
+        client: LLMClient | None = None,
+        model_name: str = "gemini-2.5-flash",
         governor: UsageGovernor | None = None,
         estimate_cost_fn: Any = None,
         ledger: ApiAttemptLedger | None = None,

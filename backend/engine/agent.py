@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
+
+from backend.providers.llm_client import LLMClient, MediaInput, UnsupportedModalityError
 
 from backend.adapters.context_builder import REPO_ROOT, build_case_context
 from backend.engine.constraints import asks_for_proposed_test, validate_plan
@@ -223,11 +223,11 @@ def _need_creative_inspection(ctx: dict[str, Any]) -> bool:
 def _select_fallback_raw_media(
     ctx: dict[str, Any],
     media_observations: list[dict[str, Any]],
-) -> tuple[list[types.Part], list[str]]:
+) -> tuple[list[MediaInput], list[str]]:
     """Attach raw media ONLY if cached structured observations are missing or empty."""
     obs_by_path = {o.get("media_path"): o.get("observation", "") for o in media_observations}
     relevant = select_relevant_media_files(ctx)
-    parts: list[types.Part] = []
+    parts: list[MediaInput] = []
     attached: list[str] = []
     for mf in relevant:
         if obs_by_path.get(mf["media_path"], "").strip():
@@ -238,12 +238,12 @@ def _select_fallback_raw_media(
         ext = mf["ext"]
         if ext in (".jpg", ".jpeg", ".png"):
             mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
-            parts.append(types.Part.from_text(text=f"[Image {mf['ad_id']}: {mf['media_path']}]"))
-            parts.append(types.Part.from_bytes(data=p.read_bytes(), mime_type=mime))
+            parts.append(MediaInput(kind="text", text=f"[Image {mf['ad_id']}: {mf['media_path']}]"))
+            parts.append(MediaInput(kind="image", data=p.read_bytes(), mime_type=mime, label=mf["media_path"]))
             attached.append(mf["media_path"])
         elif ext == ".mp4" and p.stat().st_size <= 15 * 1024 * 1024:
-            parts.append(types.Part.from_text(text=f"[Video {mf['ad_id']}: {mf['media_path']}]"))
-            parts.append(types.Part.from_bytes(data=p.read_bytes(), mime_type="video/mp4"))
+            parts.append(MediaInput(kind="text", text=f"[Video {mf['ad_id']}: {mf['media_path']}]"))
+            parts.append(MediaInput(kind="video", data=p.read_bytes(), mime_type="video/mp4", label=mf["media_path"]))
             attached.append(mf["media_path"])
     return parts, attached
 
@@ -440,8 +440,8 @@ def build_planning_payload(
 
 def run_case(
     request: dict[str, str],
-    client: genai.Client,
-    model_name: str = "gemini-3.5-flash",
+    client: LLMClient,
+    model_name: str = "gemini-2.5-flash",
     fallback_model: str | None = None,
     thinking_budget: int = 1024,
     max_repairs: int = 2,
@@ -496,10 +496,23 @@ def run_case(
     usages: list[dict[str, Any]] = list(toolbox.extra_usages)
     attempt_records: list[dict[str, Any]] = []
     active_model = model_name
-    media_sizes = [len(p.inline_data.data) for p in media_parts if getattr(p, "inline_data", None)]
+    used_fallback_any = False
+    media_sizes = [len(p.data) for p in media_parts if p.data is not None]
+
+    def _to_media_inputs(raw_contents: list[Any]) -> list[MediaInput]:
+        out: list[MediaInput] = []
+        for item in raw_contents:
+            if isinstance(item, MediaInput):
+                out.append(item)
+            elif isinstance(item, str):
+                out.append(MediaInput(kind="text", text=item))
+            else:
+                out.append(MediaInput(kind="text", text=str(item)))
+        return out
 
     def _call_model(msg_contents: list[Any], operation_type: str) -> CampaignPlanOutput:
-        nonlocal active_model
+        nonlocal active_model, used_fallback_any
+        media_inputs = _to_media_inputs(msg_contents)
         text_chars = len(SYSTEM_INSTRUCTION) + sum(len(c) for c in msg_contents if isinstance(c, str))
         est_tok, est_cost = compute_conservative_reservation(
             active_model, text_chars, media_sizes, MAX_OUTPUT_TOKENS, thinking_budget
@@ -527,22 +540,26 @@ def run_case(
             u = None
             used_fallback = False
             try:
-                resp = client.models.generate_content(
+                caps = client.capabilities(active_model)
+                for mi in media_inputs:
+                    if mi.kind == "image" and not caps.images:
+                        raise UnsupportedModalityError(f"Model {active_model} does not support image inputs")
+                    if mi.kind == "video" and not caps.video:
+                        raise UnsupportedModalityError(f"Model {active_model} does not support video inputs")
+                resp = client.generate_structured(
+                    contents=media_inputs,
+                    response_schema=CampaignPlanOutput,
+                    system_prompt=SYSTEM_INSTRUCTION,
                     model=active_model,
-                    contents=msg_contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTION,
-                        response_mime_type="application/json",
-                        response_schema=CampaignPlanOutput,
-                        temperature=TEMPERATURE,
-                        max_output_tokens=MAX_OUTPUT_TOKENS,
-                        thinking_config=types.ThinkingConfig(thinking_budget=thinking_budget),
-                    ),
+                    temperature=TEMPERATURE,
+                    max_output_tokens=MAX_OUTPUT_TOKENS,
+                    thinking_budget=thinking_budget,
                 )
-                u = extract_usage(resp, active_model, operation_type)
+                u = resp.usage.to_engine_dict()
+                u.update({"model": active_model, "provider": client.provider_name, "operation": operation_type})
                 usages.append(u)
                 if governor and res is not None:
-                    cost = estimate_cost_fn(u) if estimate_cost_fn else estimate_usage_cost(u)
+                    cost = estimate_cost_fn(u) if estimate_cost_fn else u.get("estimated_cost_usd")
                     governor.reconcile(res, u, actual_cost_usd=cost, failed=False)
             except (BudgetLimitReached, FatalApiError):
                 raise
@@ -623,23 +640,22 @@ def run_case(
                             retry_of_attempt_id=cur_attempt_id,
                         )
                     try:
-                        resp = client.models.generate_content(
+                        resp = client.generate_structured(
+                            contents=media_inputs,
+                            response_schema=CampaignPlanOutput,
+                            system_prompt=SYSTEM_INSTRUCTION,
                             model=active_model,
-                            contents=msg_contents,
-                            config=types.GenerateContentConfig(
-                                system_instruction=SYSTEM_INSTRUCTION,
-                                response_mime_type="application/json",
-                                response_schema=CampaignPlanOutput,
-                                temperature=TEMPERATURE,
-                                max_output_tokens=MAX_OUTPUT_TOKENS,
-                            ),
+                            temperature=TEMPERATURE,
+                            max_output_tokens=MAX_OUTPUT_TOKENS,
                         )
-                        u2 = extract_usage(resp, active_model, "fallback")
+                        u2 = resp.usage.to_engine_dict()
+                        u2.update({"model": active_model, "provider": client.provider_name, "operation": "fallback"})
                         u = u2
                         used_fallback = True
+                        used_fallback_any = True
                         usages.append(u2)
                         if governor and f_res is not None:
-                            c2 = estimate_cost_fn(u2) if estimate_cost_fn else estimate_usage_cost(u2)
+                            c2 = estimate_cost_fn(u2) if estimate_cost_fn else u2.get("estimated_cost_usd")
                             governor.reconcile(f_res, u2, actual_cost_usd=c2, failed=False)
                         if ledger is not None:
                             ledger.record_attempt(
@@ -873,16 +889,8 @@ def run_case(
         "usages": usages,
         "validation_status": validation_status,
         "media_cache_hits": toolbox.media_cache_hits,
+        "provider": client.provider_name,
+        "model_used": active_model,
+        "used_fallback": used_fallback_any,
+        "attempt_records": attempt_records,
     }
-
-
-def create_gemini_client() -> tuple[genai.Client, str, str | None]:
-    load_env()
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not api_key or api_key == "your_gemini_api_key_here":
-        raise RuntimeError(
-            "Missing GEMINI_API_KEY. Copy code/.env.example to code/.env and set your GEMINI_API_KEY."
-        )
-    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
-    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL") or None
-    return genai.Client(api_key=api_key), model_name, fallback_model

@@ -1,37 +1,34 @@
-# AdAstra Backend Architecture & API Contracts
+# AdAstra Backend Architecture & API Contracts (B01-R)
 
 ## Overview
 
-AdAstra is organized as a modular monorepo separating deterministic optimization, data/persistence adapters, AI providers, application orchestration, and versioned FastAPI REST contracts:
+AdAstra is a modular monorepo separating deterministic optimization, persistence adapters, provider-agnostic AI clients, orchestration, and versioned FastAPI `/api/v1` contracts:
 
-- `backend/engine/`: Core constraint-aware budget optimizer (`optimizer.py`), deterministic plan validator (`constraints.py`), bounded uncertainty & experiment feasibility (`feasibility.py`), creative authorization & multi-guardrails (`creative_auth.py`), evidence enrichment (`evidence_enrichment.py`), API usage governor (`governor.py`), attempt ledger (`ledger.py`), manifest hashing (`manifest.py`), and Gemini agent/tools (`agent.py`, `tools.py`).
-- `backend/adapters/`: `StorageAdapter` abstraction (`base.py`), normalized cutoff-enforced context builder (`context_builder.py`), lightweight SQLite + synthetic demo adapter (`local.py`), and PostgreSQL-compatible SQLAlchemy adapter (`postgres.py`).
-- `backend/providers/`: Provider-independent `AIProvider` (`base.py`), zero-credential `DeterministicProvider` (`deterministic.py`), and optional server-side `GeminiProvider` (`gemini.py`).
-- `backend/services/`: `OptimizationOrchestrator` (content-hash caching + single-flight deduplication), `CampaignService`, and `ImportService` (CSV validation, formula-injection checks, upload size limits).
-- `backend/api/`: FastAPI application (`app.py`), dependency injection (`dependencies.py`), and `/api/v1` routers (`dashboard`, `campaigns`, `optimizer`, `creatives`, `experiments`, `guardrails`, `audit`, `imports`, `system`).
+- `backend/engine/`: Core constraint-aware optimizer (`optimizer.py`), deterministic plan validator (`constraints.py`), bounded uncertainty & experiment feasibility (`feasibility.py`), creative authorization (`creative_auth.py`), evidence enrichment (`evidence_enrichment.py`), API governor (`governor.py`), attempt ledger (`ledger.py`), and generic `LLMClient`-driven `agent.py` + `tools.py` (zero Google SDK imports).
+- `backend/providers/`:
+  - `llm_client.py`: Typed `LLMClient` abstraction, `MediaInput`, `ProviderCapabilities`, `UnsupportedModalityError`, and explicit `estimate_model_cost_usd` (unknown models return `cost_known=False`, never inheriting Gemini rates).
+  - `gemini.py`: Exclusive `google.genai` boundary (`GeminiLLMClient` + `GeminiProvider`).
+  - `openai_compatible.py`: Reusable `httpx`-based OpenAI-compatible client/provider supporting OpenAI, OpenRouter, DeepSeek, Groq, and Ollama.
+  - `registry.py`: `ProviderRegistry` with dependency injection, capability catalog, and cumulative `UsageGovernor`.
+  - `deterministic.py`: Zero-SDK, zero-credential deterministic engine provider.
+- `backend/adapters/`: `StorageAdapter`, `context_builder.py` (publication, effective, and settlement cutoffs), `LocalStorageAdapter` (SQLite persistence for decisions, guardrails, creative observations, imports, and evidence), and `PostgresStorageAdapter`.
+- `backend/services/`: `OptimizationOrchestrator` (application-scoped single-flight + revision-aware cache), `CampaignService`, `ImportService`, and `ReportService` (CSV & PDF exports).
 
-## Execution Modes
+## PostgreSQL Adapter Limitations
 
-- **Deterministic Demo Mode (default)**: Requires zero external APIs or Gemini credentials. Uses `demo/synthetic_data.py` and fixture-based creative observations (`source_type: "deterministic"` or `"fixture_observation"`).
-- **Live Gemini Mode**: Enabled only when `GEMINI_API_KEY` is configured on the server and `use_live_ai: true` is passed to `POST /api/v1/optimizer/run` (`source_type: "live_gemini"`). Usage and cost are recorded only from actual API responses.
+`PostgresStorageAdapter` persists optimization decisions and AI usage ledger entries via SQLAlchemy (`adastra_decisions`, `adastra_ai_usage_ledger`). Campaign/evidence/guardrail/import tables currently inherit the `LocalStorageAdapter` in-memory/SQLite behavior unless seeded or extended with full relational ORM tables in a future production migration phase.
 
-## Local Setup & Commands
+## Local Startup & Verification
 
 ```powershell
-# 1. Create & activate venv
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r backend/requirements.txt
-
-# 2. Run backend tests (0 API calls)
+# Run all backend tests (0 external API calls)
 .\.venv\Scripts\python -m pytest backend\tests -v
 
-# 3. Start FastAPI server
+# Start FastAPI server
 .\.venv\Scripts\uvicorn backend.api.app:app --reload --port 8000
 
-# 4. Build & run frontend scaffold
+# Build frontend placeholder scaffold
 cd frontend
-npm install
 npm run typecheck
 npm run build
 ```

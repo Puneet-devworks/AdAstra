@@ -141,6 +141,7 @@ class GuardrailConfig(BaseModel):
     name: str
     description: str
     enabled: bool = True
+    locked: bool = False
     rule_type: Literal[
         "cutoff_enforcement",
         "secondary_metric_limit",
@@ -181,11 +182,16 @@ class OptimizationDecision(BaseModel):
     campaign_id: str
     request_fingerprint: str
     execution_mode: ExecutionModeType
-    source_type: CreativeSourceType
+    source_type: str
+    provider_used: str = "deterministic"
+    model_used: str | None = None
+    used_fallback: bool = False
     objective: ObjectiveType
     budget_usd: float
     allocations: list[AllocationItem] = Field(default_factory=list)
     unallocated_budget_usd: float
+    projected_outcomes: float | None = None
+    projected_net_value_usd: float | None = None
     decision_metrics: dict[str, Any] = Field(default_factory=dict)
     creative_recommendations: list[dict[str, Any]] = Field(default_factory=list)
     comparisons: list[dict[str, Any]] = Field(default_factory=list)
@@ -194,6 +200,7 @@ class OptimizationDecision(BaseModel):
     validation_passed: bool = True
     validation_errors: list[str] = Field(default_factory=list)
     candidates: list[dict[str, Any]] = Field(default_factory=list)
+    rejected_candidates: list[dict[str, Any]] = Field(default_factory=list)
     shared_caps: list[dict[str, Any]] = Field(default_factory=list)
     bounded_uncertainty: dict[str, Any] = Field(default_factory=dict)
     experiment_feasibility: dict[str, Any] = Field(default_factory=dict)

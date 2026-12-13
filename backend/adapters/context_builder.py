@@ -224,12 +224,14 @@ def build_case_context_from_records(
         matching_o = [o for o in d_outcomes if o.get("event") == success_event]
         if matching_o:
             o_row = matching_o[0]
-            if o_row.get("count") is not None:
+            settles_on = str(o_row.get("settles_on") or "")
+            is_unsettled = bool(settles_on and settles_on > as_of) or o_row.get("status") == "pending"
+            if not is_unsettled and o_row.get("count") is not None and o_row.get("status", "confirmed") == "confirmed":
                 o_count: int | None = int(o_row["count"])
                 o_status = "confirmed"
             else:
                 o_count = None
-                o_status = "pending" if o_row.get("status") == "pending" or o_row.get("settles_on") else "unavailable"
+                o_status = "pending" if is_unsettled else "unavailable"
         else:
             o_count = None
             o_status = "unavailable"
@@ -238,7 +240,14 @@ def build_case_context_from_records(
         matching_s = [s for s in d_sec if s.get("metric") == secondary_metric]
         if matching_s:
             s_row = matching_s[0]
-            if s_row.get("numerator") is not None and s_row.get("denominator") not in (None, 0):
+            s_settles = str(s_row.get("settles_on") or "")
+            s_unsettled = bool(s_settles and s_settles > as_of) or s_row.get("status") == "pending"
+            if (
+                not s_unsettled
+                and s_row.get("status", "confirmed") == "confirmed"
+                and s_row.get("numerator") is not None
+                and s_row.get("denominator") not in (None, 0)
+            ):
                 s_num: int | None = int(s_row["numerator"])
                 s_den: int | None = int(s_row["denominator"])
                 s_val: float | None = round((s_num / s_den) * 100.0, 4)
@@ -246,7 +255,7 @@ def build_case_context_from_records(
                 s_meets = _check_secondary_limit(s_val, secondary_operator, secondary_limit_pct)
             else:
                 s_num, s_den, s_val, s_meets = None, None, None, None
-                s_status = "pending" if s_row.get("status") == "pending" or s_row.get("settles_on") else "unavailable"
+                s_status = "pending" if s_unsettled else "unavailable"
         else:
             s_num, s_den, s_val, s_meets = None, None, None, None
             s_status = "unavailable"

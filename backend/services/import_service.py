@@ -1,17 +1,19 @@
-"""Safe CSV import, validation, and template generation service."""
+"""Safe CSV import, validation, and template generation service for requests and evidence."""
 
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from backend.adapters.base import StorageAdapter
 from backend.models.schemas import CsvImportResponse
 
 
-REQUIRED_CSV_COLUMNS = (
+REQUIRED_REQUEST_COLUMNS = (
     "case_id",
     "campaign_id",
     "question",
@@ -20,20 +22,57 @@ REQUIRED_CSV_COLUMNS = (
     "as_of",
 )
 
+REQUIRED_PERFORMANCE_COLUMNS = (
+    "delivery_id",
+    "campaign_id",
+    "scope_id",
+    "ad_id",
+    "spend_usd",
+    "delivery_date",
+    "event",
+    "outcome_count",
+    "reported_on",
+)
+
 VALID_OBJECTIVES = {"cost_per_outcome", "max_confirmed_outcomes", "net_value"}
 
 
+def _is_valid_date(s: str) -> bool:
+    try:
+        dt.date.fromisoformat(s)
+        return True
+    except ValueError:
+        return False
+
+
 class ImportService:
-    """Validates uploaded CSV optimization requests with size & safety checks."""
+    """Validates uploaded CSV optimization requests and performance evidence with safety checks."""
 
     def __init__(self, adapter: StorageAdapter, max_upload_bytes: int = 5 * 1024 * 1024) -> None:
         self._adapter = adapter
         self._max_upload_bytes = max_upload_bytes
 
     @staticmethod
-    def get_csv_template() -> str:
+    def get_csv_template(kind: Literal["requests", "performance"] = "requests") -> str:
         buf = io.StringIO()
         writer = csv.writer(buf)
+        if kind == "performance":
+            writer.writerow(list(REQUIRED_PERFORMANCE_COLUMNS) + ["status", "settles_on"])
+            writer.writerow([
+                "del_imp_01",
+                "camp_demo_01",
+                "scope_101",
+                "ad_101",
+                "120.0",
+                "2026-10-14",
+                "qualifying_order",
+                "14",
+                "2026-10-15",
+                "confirmed",
+                "",
+            ])
+            return buf.getvalue()
+
         writer.writerow([
             "case_id",
             "campaign_id",
@@ -64,60 +103,51 @@ class ImportService:
         ])
         return buf.getvalue()
 
+    def _read_and_check_csv(self, filename: str, raw_bytes: bytes) -> tuple[str, csv.DictReader | None, list[str]]:
+        safe_name = Path(filename or "upload.csv").name
+        if not safe_name.lower().endswith(".csv"):
+            return safe_name, None, ["Only .csv files are permitted."]
+        if len(raw_bytes) > self._max_upload_bytes:
+            return safe_name, None, [f"File exceeds maximum allowed size of {self._max_upload_bytes} bytes."]
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return safe_name, None, ["File must be valid UTF-8 encoded CSV."]
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames:
+            return safe_name, None, ["CSV file has no header row."]
+        return safe_name, reader, []
+
     def validate_and_import_csv(
         self,
         *,
         filename: str,
         raw_bytes: bytes,
         persist: bool = True,
+        kind: Literal["requests", "performance"] = "requests",
     ) -> CsvImportResponse:
-        safe_name = Path(filename or "upload.csv").name
-        if not safe_name.lower().endswith(".csv"):
+        safe_name, reader, pre_errors = self._read_and_check_csv(filename, raw_bytes)
+        if pre_errors or reader is None:
             return CsvImportResponse(
                 valid=False,
                 filename=safe_name,
                 row_count=0,
                 imported_cases=0,
-                errors=["Only .csv files are permitted."],
+                import_kind=kind,
+                errors=pre_errors,
             )
 
-        if len(raw_bytes) > self._max_upload_bytes:
-            return CsvImportResponse(
-                valid=False,
-                filename=safe_name,
-                row_count=0,
-                imported_cases=0,
-                errors=[f"File exceeds maximum allowed size of {self._max_upload_bytes} bytes."],
-            )
+        if kind == "performance":
+            return self._import_performance_csv(safe_name, reader, persist=persist)
 
-        try:
-            text = raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            return CsvImportResponse(
-                valid=False,
-                filename=safe_name,
-                row_count=0,
-                imported_cases=0,
-                errors=["File must be valid UTF-8 encoded CSV."],
-            )
-
-        reader = csv.DictReader(io.StringIO(text))
-        if not reader.fieldnames:
-            return CsvImportResponse(
-                valid=False,
-                filename=safe_name,
-                row_count=0,
-                imported_cases=0,
-                errors=["CSV file has no header row."],
-            )
-
-        missing_cols = [c for c in REQUIRED_CSV_COLUMNS if c not in reader.fieldnames]
+        missing_cols = [c for c in REQUIRED_REQUEST_COLUMNS if c not in (reader.fieldnames or [])]
         if missing_cols:
             return CsvImportResponse(
                 valid=False,
                 filename=safe_name,
                 row_count=0,
                 imported_cases=0,
+                import_kind=kind,
                 errors=[f"Missing required CSV columns: {', '.join(missing_cols)}"],
             )
 
@@ -133,7 +163,6 @@ class ImportService:
             obj = (row.get("objective") or "").strip()
             as_of = (row.get("as_of") or "").strip()
 
-            # Prevent CSV formula injection on string fields
             for field_name, val in (("case_id", cid), ("campaign_id", camp_id), ("question", question)):
                 if val.startswith(("=", "+", "-", "@")):
                     errors.append(f"Row {idx}: '{field_name}' cannot start with formula character '{val[0]}'.")
@@ -150,8 +179,8 @@ class ImportService:
                 errors.append(f"Row {idx}: budget_usd must be numeric.")
                 budget = 0.0
 
-            if len(as_of) != 10 or as_of[4] != "-" or as_of[7] != "-":
-                errors.append(f"Row {idx}: as_of must be YYYY-MM-DD.")
+            if not _is_valid_date(as_of):
+                errors.append(f"Row {idx}: as_of must be a valid YYYY-MM-DD calendar date.")
 
             valid_rows.append({
                 "case_id": cid,
@@ -174,16 +203,142 @@ class ImportService:
                 filename=safe_name,
                 row_count=row_count,
                 imported_cases=0,
+                import_kind=kind,
                 errors=errors,
                 preview=valid_rows[:5],
             )
 
         imported = self._adapter.save_imported_requests(valid_rows) if persist else 0
+        if persist:
+            self._adapter.record_import_history({
+                "import_id": f"imp_{uuid.uuid4().hex[:10]}",
+                "kind": kind,
+                "filename": safe_name,
+                "row_count": row_count,
+                "imported_count": imported,
+                "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            })
         return CsvImportResponse(
             valid=True,
             filename=safe_name,
             row_count=row_count,
             imported_cases=imported,
+            import_kind=kind,
             errors=[],
             preview=valid_rows[:5],
+        )
+
+    def _import_performance_csv(
+        self,
+        safe_name: str,
+        reader: csv.DictReader,
+        *,
+        persist: bool,
+    ) -> CsvImportResponse:
+        missing_cols = [c for c in REQUIRED_PERFORMANCE_COLUMNS if c not in (reader.fieldnames or [])]
+        if missing_cols:
+            return CsvImportResponse(
+                valid=False,
+                filename=safe_name,
+                row_count=0,
+                imported_cases=0,
+                import_kind="performance",
+                errors=[f"Missing required CSV columns: {', '.join(missing_cols)}"],
+            )
+
+        errors: list[str] = []
+        preview: list[dict[str, Any]] = []
+        records: list[dict[str, Any]] = []
+        row_count = 0
+
+        for idx, row in enumerate(reader, start=2):
+            row_count += 1
+            did = (row.get("delivery_id") or "").strip()
+            cid = (row.get("campaign_id") or "").strip()
+            sid = (row.get("scope_id") or "").strip()
+            aid = (row.get("ad_id") or "").strip()
+            ddate = (row.get("delivery_date") or "").strip()
+            rdate = (row.get("reported_on") or "").strip()
+            event = (row.get("event") or "").strip()
+            status = (row.get("status") or "confirmed").strip()
+            settles_on = (row.get("settles_on") or "").strip() or None
+
+            if not did or not cid or not sid or not aid or not event:
+                errors.append(f"Row {idx}: delivery_id, campaign_id, scope_id, ad_id, and event are required.")
+            if not _is_valid_date(ddate) or not _is_valid_date(rdate):
+                errors.append(f"Row {idx}: delivery_date and reported_on must be valid YYYY-MM-DD dates.")
+            try:
+                spend = float(row.get("spend_usd") or 0)
+                if spend < 0:
+                    errors.append(f"Row {idx}: spend_usd must be >= 0.")
+            except ValueError:
+                errors.append(f"Row {idx}: spend_usd must be numeric.")
+                spend = 0.0
+
+            raw_cnt = (row.get("outcome_count") or "").strip()
+            ocount: int | None = None
+            if raw_cnt != "":
+                try:
+                    ocount = int(raw_cnt)
+                    if ocount < 0:
+                        errors.append(f"Row {idx}: outcome_count must be >= 0.")
+                except ValueError:
+                    errors.append(f"Row {idx}: outcome_count must be an integer.")
+
+            preview.append({"delivery_id": did, "campaign_id": cid, "spend_usd": spend, "outcome_count": ocount})
+            records.append({
+                "record_type": "delivery",
+                "record_id": did,
+                "payload": {
+                    "delivery_id": did,
+                    "campaign_id": cid,
+                    "scope_id": sid,
+                    "ad_id": aid,
+                    "spend_usd": spend,
+                    "delivery_date": ddate,
+                },
+            })
+            records.append({
+                "record_type": "outcome_report",
+                "record_id": f"out_{did}_{event}",
+                "payload": {
+                    "report_id": f"out_{did}_{event}",
+                    "delivery_id": did,
+                    "event": event,
+                    "count": ocount,
+                    "status": status,
+                    "reported_on": rdate,
+                    "settles_on": settles_on,
+                },
+            })
+
+        if errors:
+            return CsvImportResponse(
+                valid=False,
+                filename=safe_name,
+                row_count=row_count,
+                imported_cases=0,
+                import_kind="performance",
+                errors=errors,
+                preview=preview[:5],
+            )
+
+        imported = self._adapter.save_imported_evidence(records) if persist else 0
+        if persist:
+            self._adapter.record_import_history({
+                "import_id": f"imp_{uuid.uuid4().hex[:10]}",
+                "kind": "performance",
+                "filename": safe_name,
+                "row_count": row_count,
+                "imported_count": imported,
+                "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            })
+        return CsvImportResponse(
+            valid=True,
+            filename=safe_name,
+            row_count=row_count,
+            imported_cases=imported,
+            import_kind="performance",
+            errors=[],
+            preview=preview[:5],
         )
