@@ -227,7 +227,10 @@ def _aggregate_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
             agg["thinking"] += int(e.get("thinking_tokens") or 0)
             agg["cached"] += int(e.get("cached_tokens") or 0)
             agg["total"] += int(e.get("total_tokens") or 0)
-            agg["cost_usd"] += float(e.get("estimated_cost_usd") or 0.0)
+            if e.get("estimated_cost_usd") is not None:
+                agg["cost_usd"] += float(e.get("estimated_cost_usd") or 0.0)
+            else:
+                agg["unknown_reserved_cost_usd"] += float(e.get("reserved_cost_usd") or 0.0)
 
     return {
         "by_model": by_model,
@@ -244,6 +247,27 @@ def _aggregate_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "cost_usd": sum(v["cost_usd"] for v in by_model.values()),
         "unknown_reserved_tokens": sum(v["unknown_reserved_tokens"] for v in by_model.values()),
         "unknown_reserved_cost_usd": sum(v["unknown_reserved_cost_usd"] for v in by_model.values()),
+    }
+
+
+def summarize_ledger_for_governor(path: Path) -> dict[str, Any]:
+    """Restore cumulative governance totals from persisted JSONL ledger across restarts."""
+    if not path.is_file():
+        return {
+            "prior_calls": 0,
+            "prior_tokens": 0,
+            "prior_cost_usd": 0.0,
+            "prior_unknown_tokens": 0,
+            "prior_unknown_cost_usd": 0.0,
+        }
+    entries = ApiAttemptLedger(path=path).load_entries()
+    agg = _aggregate_entries(entries)
+    return {
+        "prior_calls": int(agg["calls"]),
+        "prior_tokens": int(agg["total"]),
+        "prior_cost_usd": float(agg["cost_usd"]),
+        "prior_unknown_tokens": int(agg["unknown_reserved_tokens"]),
+        "prior_unknown_cost_usd": float(agg["unknown_reserved_cost_usd"]),
     }
 
 

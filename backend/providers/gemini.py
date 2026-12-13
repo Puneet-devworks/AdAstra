@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -255,7 +256,8 @@ class GeminiProvider(AIProvider):
             api_key=self._api_key or "",
             default_model=self._model_name,
         )
-        ledger = ApiAttemptLedger(path=self._ledger_path)
+        run_id = uuid.uuid4().hex[:12]
+        ledger = ApiAttemptLedger(path=self._ledger_path, run_id=run_id)
         result = run_case(
             request=request,
             client=client,
@@ -292,16 +294,9 @@ class GeminiProvider(AIProvider):
 
         terms = extract_economic_terms_from_text(ctx)
         opt = optimize_allocation(ctx, terms)
-        ledger_entries: list[dict[str, Any]] = []
-        if self._ledger_path.is_file():
-            for line in self._ledger_path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    try:
-                        entry = json.loads(line)
-                        if entry.get("case_id") == request.get("case_id"):
-                            ledger_entries.append(entry)
-                    except Exception:
-                        continue
+        ledger_entries = [
+            e for e in ledger.load_entries() if e.get("run_id") == run_id
+        ]
 
         return {
             "plan": plan,

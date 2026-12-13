@@ -30,24 +30,31 @@ def _cached_adapter(
     return LocalStorageAdapter(db_path=local_db_path, seed_demo=seed_demo)
 
 
-@lru_cache(maxsize=4)
-def _cached_registry(
-    ai_enabled: bool,
-    ai_provider: str,
-    ai_model: str | None,
-    ai_base_url: str | None,
-    gemini_model: str,
-    max_api_calls: int,
-    max_total_tokens: int,
-    max_cost_usd: float,
-) -> ProviderRegistry:
-    settings = get_settings()
-    return ProviderRegistry(settings)
+_REGISTRY_CACHE: dict[tuple[Any, ...], ProviderRegistry] = {}
 
 
-@lru_cache(maxsize=4)
-def _cached_orchestrator(adapter_id: int, registry_id: int, adapter: StorageAdapter, registry: ProviderRegistry) -> OptimizationOrchestrator:
-    return OptimizationOrchestrator(adapter=adapter, registry=registry)
+def get_provider_registry(settings: Settings = Depends(get_settings)) -> ProviderRegistry:
+    key = (
+        settings.ai_enabled,
+        settings.ai_provider,
+        settings.ai_model,
+        settings.ai_fallback_model,
+        settings.ai_base_url,
+        settings.gemini_model,
+        settings.gemini_fallback_model,
+        settings.ledger_path,
+        settings.max_api_calls,
+        settings.max_total_tokens,
+        settings.max_cost_usd,
+    )
+    reg = _REGISTRY_CACHE.get(key)
+    if reg is None:
+        reg = ProviderRegistry(settings)
+        _REGISTRY_CACHE[key] = reg
+    return reg
+
+
+_ORCHESTRATOR_CACHE: dict[tuple[int, int], OptimizationOrchestrator] = {}
 
 
 def get_storage_adapter(settings: Settings = Depends(get_settings)) -> StorageAdapter:
@@ -59,24 +66,16 @@ def get_storage_adapter(settings: Settings = Depends(get_settings)) -> StorageAd
     )
 
 
-def get_provider_registry(settings: Settings = Depends(get_settings)) -> ProviderRegistry:
-    return _cached_registry(
-        settings.ai_enabled,
-        settings.ai_provider,
-        settings.ai_model,
-        settings.ai_base_url,
-        settings.gemini_model,
-        settings.max_api_calls,
-        settings.max_total_tokens,
-        settings.max_cost_usd,
-    )
-
-
 def get_orchestrator(
     adapter: StorageAdapter = Depends(get_storage_adapter),
     registry: ProviderRegistry = Depends(get_provider_registry),
 ) -> OptimizationOrchestrator:
-    return _cached_orchestrator(id(adapter), id(registry), adapter, registry)
+    key = (id(adapter), id(registry))
+    orch = _ORCHESTRATOR_CACHE.get(key)
+    if orch is None:
+        orch = OptimizationOrchestrator(adapter=adapter, registry=registry)
+        _ORCHESTRATOR_CACHE[key] = orch
+    return orch
 
 
 def get_campaign_service(

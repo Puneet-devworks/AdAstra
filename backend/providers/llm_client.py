@@ -69,26 +69,62 @@ class LLMResponse:
     raw_metadata: dict[str, Any] = field(default_factory=dict)
 
 
-# Explicit per-million-token pricing table. Unknown models return None (never inherit Gemini rates).
+import os
+
+
+class UnknownPricingError(RuntimeError):
+    """Raised when a paid model has no known pricing and no explicit conservative rate is configured."""
+
+
+# Explicit per-million-token pricing table (input_usd, output_usd).
+# Unknown models return None unless explicit conservative rates are configured.
 KNOWN_MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.15, 0.60),
     "gemini-2.5-pro": (1.25, 10.00),
-    "gemini-3.5-flash": (0.15, 0.60),
+    "gemini-3.5-flash": (0.75, 3.75),
+    "gemini-3.6-flash": (0.75, 3.75),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
     "deepseek-chat": (0.14, 0.28),
 }
 
 
+def get_model_pricing_rates(
+    model_name: str,
+    *,
+    conservative_in_rate: float | None = None,
+    conservative_out_rate: float | None = None,
+) -> tuple[float, float] | None:
+    """Return (input_usd_per_1m, output_usd_per_1m) or None if unknown and no conservative rate is set."""
+    if model_name in KNOWN_MODEL_PRICING_PER_1M:
+        return KNOWN_MODEL_PRICING_PER_1M[model_name]
+    env_in = os.getenv("ADASTRA_UNKNOWN_MODEL_INPUT_RATE")
+    env_out = os.getenv("ADASTRA_UNKNOWN_MODEL_OUTPUT_RATE")
+    c_in = conservative_in_rate if conservative_in_rate is not None else (float(env_in) if env_in else None)
+    c_out = conservative_out_rate if conservative_out_rate is not None else (float(env_out) if env_out else None)
+    if c_in is not None and c_out is not None:
+        return (float(c_in), float(c_out))
+    return None
+
+
 def estimate_model_cost_usd(
     model_name: str,
     prompt_tokens: int | None,
     output_tokens: int | None,
+    *,
+    conservative_in_rate: float | None = None,
+    conservative_out_rate: float | None = None,
 ) -> tuple[float | None, bool]:
     """Return (estimated_cost_usd, cost_known). Returns (None, False) for unknown pricing."""
     if prompt_tokens is None or output_tokens is None:
         return None, False
-    rates = KNOWN_MODEL_PRICING_PER_1M.get(model_name)
+    rates = get_model_pricing_rates(
+        model_name,
+        conservative_in_rate=conservative_in_rate,
+        conservative_out_rate=conservative_out_rate,
+    )
     if rates is None:
         return None, False
     in_rate, out_rate = rates

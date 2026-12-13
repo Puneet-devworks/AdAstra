@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -51,7 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         err = ErrorResponse(
             error="validation_error",
             message="Request validation failed.",
-            details=exc.errors(),
+            details=jsonable_encoder(exc.errors()),
         )
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

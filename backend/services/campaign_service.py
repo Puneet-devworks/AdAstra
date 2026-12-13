@@ -206,7 +206,7 @@ class CampaignService:
             "case_id": f"exp_{req.campaign_id}",
             "campaign_id": req.campaign_id,
             "question": req.question,
-            "budget_usd": 100.0,
+            "budget_usd": float(req.budget_usd),
             "objective": camp.objective,
             "as_of": req.as_of,
             "success_event": camp.success_event,
@@ -217,14 +217,26 @@ class CampaignService:
         raw = evaluate_experiment_feasibility(ctx)
         slots = raw.get("slots") or []
         rec = raw.get("recommended_slot")
+        est_cost = float(rec.get("estimated_cost_usd")) if rec and rec.get("estimated_cost_usd") is not None else None
+        inv_ok = True
+        if req.available_inventory_usd is not None and est_cost is not None:
+            inv_ok = req.available_inventory_usd >= est_cost
+        deadline_ok = True
+        if req.deadline_date and rec and rec.get("result_date"):
+            deadline_ok = str(rec["result_date"]) <= req.deadline_date
         feasible = bool(
             rec is not None
             and rec.get("fits_budget", True)
             and rec.get("fits_deadline", True)
+            and inv_ok
+            and deadline_ok
         )
         return {
             "campaign_id": req.campaign_id,
             "as_of": req.as_of,
+            "budget_usd": float(req.budget_usd),
+            "available_inventory_usd": req.available_inventory_usd,
+            "deadline_date": req.deadline_date,
             "has_signed_test_terms": bool(raw.get("has_signed_test_terms")),
             "feasible": feasible,
             "recommended_slot": rec,
@@ -232,6 +244,7 @@ class CampaignService:
             "decision_criteria": {
                 "requires_signed_terms": True,
                 "requires_budget_fit": True,
+                "requires_inventory_fit": req.available_inventory_usd is not None,
                 "requires_settlement_before_deadline": True,
             },
         }

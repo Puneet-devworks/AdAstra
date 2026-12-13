@@ -10,13 +10,15 @@ import uuid
 from typing import Any
 
 from backend.adapters.base import StorageAdapter
+from backend.engine.agent import SYSTEM_INSTRUCTION
 from backend.engine.tools import INSPECTION_PROMPT_VERSION
 from backend.models.domain import AllocationItem, OptimizationDecision
 from backend.models.schemas import OptimizeRequestSchema
 from backend.providers.registry import ProviderRegistry
 
 
-ENGINE_REVISION = "adastra-engine-v1.1"
+ENGINE_REVISION = "adastra-engine-v1.2"
+PLANNING_PROMPT_REVISION = hashlib.sha256(SYSTEM_INSTRUCTION.encode("utf-8")).hexdigest()[:12]
 
 
 class OptimizationOrchestrator:
@@ -39,15 +41,20 @@ class OptimizationOrchestrator:
         use_live_ai: bool,
         provider_id: str,
         model_name: str,
+        fallback_model: str | None,
+        base_url: str | None,
         state_rev: dict[str, str],
     ) -> str:
         payload = json.dumps(
             {
                 "engine_revision": ENGINE_REVISION,
-                "prompt_version": INSPECTION_PROMPT_VERSION,
+                "inspection_prompt_version": INSPECTION_PROMPT_VERSION,
+                "planning_prompt_revision": PLANNING_PROMPT_REVISION,
                 "use_live_ai": use_live_ai,
                 "provider_id": provider_id,
                 "model_name": model_name,
+                "fallback_model": fallback_model,
+                "base_url": base_url,
                 "state_rev": state_rev,
                 "request": {
                     k: req_dict.get(k)
@@ -83,11 +90,15 @@ class OptimizationOrchestrator:
             use_live = True
             provider_id = provider.provider_name
             model_name = getattr(provider, "_model_name", "live-default")
+            fallback_model = getattr(provider, "_fallback_model", None)
+            base_url = getattr(provider, "_base_url", None)
         else:
             provider = self._registry.get_deterministic_provider()
             use_live = False
             provider_id = provider.provider_name
             model_name = "adastra-deterministic-v1"
+            fallback_model = None
+            base_url = None
 
         req_dict = payload.model_dump()
         req_dict["case_id"] = payload.case_id or f"adhoc_{uuid.uuid4().hex[:8]}"
@@ -97,17 +108,17 @@ class OptimizationOrchestrator:
             use_live_ai=use_live,
             provider_id=provider_id,
             model_name=model_name,
+            fallback_model=fallback_model,
+            base_url=base_url,
             state_rev=state_rev,
         )
 
-        # Fast-path cache check (only returns validation_passed=True decisions)
-        cached = self._adapter.get_decision_by_fingerprint(fp)
-        if cached is not None and cached.validation_passed:
-            return cached, True
-
-        # Single-flight coordination across concurrent HTTP requests
+        # Single-flight coordination with in-lock cache check (prevents TOCTOU race)
         is_leader = False
         with self._inflight_lock:
+            cached = self._adapter.get_decision_by_fingerprint(fp)
+            if cached is not None and cached.validation_passed:
+                return cached, True
             flight = self._inflight_flights.get(fp)
             if flight is None:
                 flight = {"event": threading.Event(), "error": None, "decision": None}
@@ -142,6 +153,20 @@ class OptimizationOrchestrator:
             raw_dm = plan.get("decision_metrics", {})
             norm_dm = raw_dm if isinstance(raw_dm, dict) else {"pair_metrics": raw_dm}
 
+            validation_passed = bool(validation.get("valid", True))
+            val_errors = list(validation.get("errors", []))
+            raw_allocs = [AllocationItem(**a) for a in plan.get("allocations", [])]
+            # Reject invalid plans as actionable recommendations
+            effective_allocs = raw_allocs if validation_passed else []
+            effective_unalloc = (
+                float(plan.get("unallocated_budget_usd", 0.0))
+                if validation_passed
+                else float(req_dict["budget_usd"])
+            )
+            rationale_txt = str(plan.get("rationale", ""))
+            if not validation_passed:
+                rationale_txt = f"REJECTED (validation failed): {'; '.join(val_errors)}"
+
             decision = OptimizationDecision(
                 decision_id=f"dec_{uuid.uuid4().hex[:12]}",
                 case_id=req_dict["case_id"],
@@ -154,17 +179,17 @@ class OptimizationOrchestrator:
                 used_fallback=bool(result.get("used_fallback", False)),
                 objective=req_dict["objective"],
                 budget_usd=float(req_dict["budget_usd"]),
-                allocations=[AllocationItem(**a) for a in plan.get("allocations", [])],
-                unallocated_budget_usd=float(plan.get("unallocated_budget_usd", 0.0)),
-                projected_outcomes=result.get("projected_outcomes"),
-                projected_net_value_usd=result.get("projected_net_value_usd"),
+                allocations=effective_allocs,
+                unallocated_budget_usd=effective_unalloc,
+                projected_outcomes=result.get("projected_outcomes") if validation_passed else None,
+                projected_net_value_usd=result.get("projected_net_value_usd") if validation_passed else None,
                 decision_metrics=norm_dm,
                 creative_recommendations=plan.get("creative_recommendations", []),
                 comparisons=plan.get("comparisons", []),
                 evidence_refs=plan.get("evidence_refs", []),
-                rationale=str(plan.get("rationale", "")),
-                validation_passed=bool(validation.get("valid", True)),
-                validation_errors=list(validation.get("errors", [])),
+                rationale=rationale_txt,
+                validation_passed=validation_passed,
+                validation_errors=val_errors,
                 candidates=result.get("candidates", []),
                 rejected_candidates=result.get("rejected_candidates", []),
                 shared_caps=result.get("shared_caps", []),

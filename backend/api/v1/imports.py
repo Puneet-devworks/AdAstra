@@ -35,7 +35,7 @@ async def upload_csv(
     service: ImportService = Depends(get_import_service),
 ) -> CsvImportResponse:
     """Validate and optionally import a CSV batch of optimization requests."""
-    raw = await file.read()
+    raw = await file.read(service.max_upload_bytes + 1)
     return service.validate_and_import_csv(
         filename=file.filename or "upload.csv",
         raw_bytes=raw,

@@ -114,6 +114,11 @@ class LocalStorageAdapter(StorageAdapter):
                 );
                 """
             )
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(decisions)").fetchall()}
+            if "validation_passed" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE decisions ADD COLUMN validation_passed INTEGER NOT NULL DEFAULT 1"
+                )
             self._conn.commit()
 
     def _seed_and_load_persisted_state(self) -> None:
@@ -272,6 +277,8 @@ class LocalStorageAdapter(StorageAdapter):
             g = GuardrailConfig.model_validate_json(row["payload_json"])
             if g.locked and enabled is False:
                 raise ValueError(f"Mandatory safety guardrail '{guardrail_id}' cannot be disabled.")
+            if guardrail_id == "gr_secondary" and parameters and parameters.get("allow_pending_without_bound"):
+                raise ValueError("Mandatory secondary eligibility check cannot be bypassed via 'allow_pending_without_bound'.")
             updated = g.model_copy(
                 update={
                     "enabled": enabled if enabled is not None else g.enabled,
@@ -313,6 +320,10 @@ class LocalStorageAdapter(StorageAdapter):
     def save_imported_evidence(self, records: list[dict[str, Any]]) -> int:
         """Atomically persist campaign/scope/ad/delivery/outcome/secondary evidence records."""
         with self._lock:
+            snapshot = {
+                k: [dict(item) for item in self._dataset[k]]
+                for k in ("campaigns", "scopes", "ads", "deliveries", "outcome_reports", "secondary_reports")
+            }
             try:
                 count = 0
                 for rec in records:
@@ -329,6 +340,8 @@ class LocalStorageAdapter(StorageAdapter):
                 return count
             except Exception:
                 self._conn.rollback()
+                for k, orig in snapshot.items():
+                    self._dataset[k] = orig
                 raise
 
     def record_import_history(self, entry: dict[str, Any]) -> None:
@@ -350,12 +363,15 @@ class LocalStorageAdapter(StorageAdapter):
         guardrails = [g.model_dump() for g in self.list_guardrails()]
         observations = [o.model_dump() for o in self.list_creative_observations()]
         ev_payload = {
+            "campaign": [c for c in self._dataset["campaigns"] if c.get("campaign_id") == campaign_id],
             "scopes": [s for s in self._dataset["scopes"] if s.get("campaign_id") == campaign_id],
             "ads": [a for a in self._dataset["ads"] if a.get("campaign_id") == campaign_id],
             "deliveries": [d for d in self._dataset["deliveries"] if d.get("campaign_id") == campaign_id],
             "ad_limits": self._dataset["ad_limits"],
             "outcome_reports": self._dataset["outcome_reports"],
             "secondary_reports": self._dataset["secondary_reports"],
+            "video_segments": self._dataset["video_segments"],
+            "ab_tests": self._dataset["ab_tests"],
         }
         return {
             "guardrails_hash": hashlib.sha256(json.dumps(guardrails, sort_keys=True).encode()).hexdigest()[:12],

@@ -29,11 +29,6 @@ class DeterministicProvider(AIProvider):
         guardrails: list[Any] | None = None,
     ) -> dict[str, Any]:
         terms = extract_economic_terms_from_text(ctx)
-        if guardrails:
-            g_map = {getattr(g, "guardrail_id", None): g for g in guardrails}
-            g_sec = g_map.get("gr_secondary")
-            if g_sec and g_sec.enabled and g_sec.parameters.get("allow_pending_without_bound"):
-                terms.allow_pending_secondary = True
         opt = optimize_allocation(ctx, terms)
         allocations = opt["allocations"]
         unalloc = opt["unallocated_budget_usd"]

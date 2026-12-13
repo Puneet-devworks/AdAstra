@@ -1,9 +1,10 @@
-"""Report generation service producing CSV and PDF exports from actual records."""
+"""Report generation service producing paginated PDF and CSV exports from actual records."""
 
 from __future__ import annotations
 
 import csv
 import io
+import json
 from typing import Any, Literal
 
 from backend.adapters.base import StorageAdapter
@@ -17,33 +18,56 @@ def _escape_pdf_text(text: str) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def _build_simple_pdf(title: str, lines: list[str]) -> bytes:
-    """Generate a valid single-page PDF document from plain text lines (zero external deps)."""
-    y = 750
-    stream_lines = [
-        "BT",
-        "/F1 14 Tf",
-        f"50 {y} Td",
-        f"({_escape_pdf_text(title[:90])}) Tj",
-        "/F1 9 Tf",
-    ]
-    y -= 24
-    for line in lines[:48]:
-        safe = line.encode("ascii", "replace").decode("ascii")[:105]
-        stream_lines.append("0 -14 Td")
-        stream_lines.append(f"({_escape_pdf_text(safe)}) Tj")
-    stream_lines.append("ET")
-    stream_bytes = "\n".join(stream_lines).encode("latin-1")
+def _build_paginated_pdf(title: str, lines: list[str], lines_per_page: int = 46) -> bytes:
+    """Generate a valid multi-page PDF document without silent truncation."""
+    if not lines:
+        lines = ["(No records available)"]
 
-    objects = [
-        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
-        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
-        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
-        f"4 0 obj << /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
-        + stream_bytes
-        + b"\nendstream\nendobj\n",
-        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    pages_lines: list[list[str]] = [
+        lines[i : i + lines_per_page] for i in range(0, len(lines), lines_per_page)
     ]
+    total_pages = len(pages_lines)
+
+    # Object numbering:
+    # 1: Catalog, 2: Pages, 3: Font, then for each page i: (4 + 2*i) Page, (5 + 2*i) Content
+    font_obj_id = 3
+    page_obj_ids = [4 + 2 * i for i in range(total_pages)]
+    kids_str = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
+
+    objects: list[bytes] = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        f"2 0 obj << /Type /Pages /Kids [{kids_str}] /Count {total_pages} >> endobj\n".encode("ascii"),
+        b"3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+
+    for page_idx, chunk in enumerate(pages_lines):
+        page_id = 4 + 2 * page_idx
+        content_id = 5 + 2 * page_idx
+        header_txt = f"{title} (Page {page_idx + 1}/{total_pages})"
+        stream_cmds = [
+            "BT",
+            "/F1 12 Tf",
+            "45 755 Td",
+            f"({_escape_pdf_text(header_txt[:95])}) Tj",
+            "/F1 8.5 Tf",
+            "0 -10 Td",
+        ]
+        for line in chunk:
+            safe = line.encode("ascii", "replace").decode("ascii")[:110]
+            stream_cmds.append("0 -14 Td")
+            stream_cmds.append(f"({_escape_pdf_text(safe)}) Tj")
+        stream_cmds.append("ET")
+        stream_bytes = "\n".join(stream_cmds).encode("latin-1")
+
+        objects.append(
+            f"{page_id} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Contents {content_id} 0 R /Resources << /Font << /F1 {font_obj_id} 0 R >> >> >> endobj\n".encode("ascii")
+        )
+        objects.append(
+            f"{content_id} 0 obj << /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"\nendstream\nendobj\n"
+        )
 
     buf = io.BytesIO()
     buf.write(b"%PDF-1.4\n")
@@ -63,7 +87,7 @@ def _build_simple_pdf(title: str, lines: list[str]) -> bytes:
 
 
 class ReportService:
-    """Generates downloadable CSV and PDF reports from persisted AdAstra records."""
+    """Generates downloadable CSV and paginated PDF reports from persisted AdAstra records."""
 
     def __init__(self, adapter: StorageAdapter) -> None:
         self._adapter = adapter
@@ -72,7 +96,7 @@ class ReportService:
     def _collect_rows(self, report_type: ReportType) -> tuple[str, list[str], list[list[Any]]]:
         if report_type == "performance":
             summary = self._campaign_service.get_dashboard_summary()
-            headers = ["campaign_id", "title", "objective", "spend_usd", "confirmed_outcomes", "cost_per_outcome_usd"]
+            headers = ["campaign_id", "title", "objective", "spend_usd", "confirmed_outcomes", "cost_per_outcome_usd", "net_value_usd"]
             rows = [
                 [
                     t.get("campaign_id"),
@@ -81,8 +105,10 @@ class ReportService:
                     t.get("spend_usd"),
                     t.get("confirmed_outcomes"),
                     t.get("cost_per_outcome_usd"),
+                    t.get("net_value_usd"),
                 ]
                 for t in summary.performance_trends
+                if not t.get("summary_meta")
             ]
             return "AdAstra Campaign Performance Report", headers, rows
 
@@ -95,10 +121,13 @@ class ReportService:
                 "objective",
                 "budget_usd",
                 "unallocated_budget_usd",
+                "allocations",
                 "projected_outcomes",
                 "projected_net_value_usd",
-                "provider_used",
+                "evidence_count",
                 "validation_passed",
+                "validation_errors",
+                "provider_used",
                 "created_at",
             ]
             rows = [
@@ -109,10 +138,13 @@ class ReportService:
                     d.objective,
                     d.budget_usd,
                     d.unallocated_budget_usd,
+                    json.dumps([a.model_dump() for a in d.allocations]),
                     d.projected_outcomes,
                     d.projected_net_value_usd,
-                    d.provider_used,
+                    len(d.evidence_refs),
                     d.validation_passed,
+                    "; ".join(d.validation_errors),
+                    d.provider_used,
                     d.created_at,
                 ]
                 for d in decisions
@@ -135,7 +167,6 @@ class ReportService:
                     ])
             return "AdAstra Experiment Comparisons Report", headers, rows
 
-        # audit
         ledger = self._adapter.list_ai_usage(limit=100)
         headers = ["attempt_id", "case_id", "provider", "model", "operation_type", "final_status", "total_tokens", "estimated_cost_usd"]
         rows = [
@@ -171,5 +202,5 @@ class ReportService:
             lines.append(" | ".join(str(x if x is not None else "-") for x in r))
         if not rows:
             lines.append("(No records available)")
-        pdf_bytes = _build_simple_pdf(title, lines)
+        pdf_bytes = _build_paginated_pdf(title, lines)
         return pdf_bytes, "application/pdf", f"adastra_{report_type}_report.pdf"

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from backend.config import Settings
 from backend.engine.governor import UsageGovernor
+from backend.engine.ledger import summarize_ledger_for_governor
 from backend.providers.base import AIProvider
 from backend.providers.deterministic import DeterministicProvider
 from backend.providers.gemini import GeminiProvider
@@ -40,7 +42,7 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         display_name="Google Gemini",
         adapter_kind="gemini",
         default_base_url=None,
-        supported_models=["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.5-flash"],
+        supported_models=["gemini-2.5-flash", "gemini-2.5-pro"],
         capabilities=ProviderCapabilities(text=True, structured_output=True, images=True, video=True, thinking=True),
     ),
     "openai": ProviderPreset(
@@ -100,10 +102,16 @@ class ProviderRegistry:
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        prior = summarize_ledger_for_governor(Path(settings.ledger_path))
         self._governor = UsageGovernor(
             max_api_calls=settings.max_api_calls,
             max_total_tokens=settings.max_total_tokens,
             max_cost_usd=settings.max_cost_usd,
+            prior_calls=prior["prior_calls"],
+            prior_tokens=prior["prior_tokens"],
+            prior_cost_usd=prior["prior_cost_usd"],
+            prior_unknown_tokens=prior["prior_unknown_tokens"],
+            prior_unknown_cost_usd=prior["prior_unknown_cost_usd"],
         )
         self._custom_providers: dict[str, AIProvider] = {}
 
@@ -126,9 +134,13 @@ class ProviderRegistry:
             return DeterministicProvider()
         if pid == "gemini":
             return GeminiProvider(
-                api_key=self._settings.gemini_api_key,
-                model_name=self._settings.gemini_model,
-                fallback_model=self._settings.gemini_fallback_model,
+                api_key=self._settings.gemini_api_key or self._settings.ai_api_key,
+                model_name=self._settings.ai_model or self._settings.gemini_model,
+                fallback_model=(
+                    self._settings.ai_fallback_model
+                    if self._settings.ai_fallback_model is not None
+                    else self._settings.gemini_fallback_model
+                ),
                 governor=self._governor,
                 ledger_path=self._settings.ledger_path,
             )

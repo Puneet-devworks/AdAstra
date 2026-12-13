@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -300,7 +301,8 @@ class OpenAICompatibleProvider(AIProvider):
             supports_images=self._supports_images,
             supports_video=self._supports_video,
         )
-        ledger = ApiAttemptLedger(path=self._ledger_path)
+        run_id = uuid.uuid4().hex[:12]
+        ledger = ApiAttemptLedger(path=self._ledger_path, run_id=run_id)
         result = run_case(
             request=request,
             client=client,
@@ -336,6 +338,9 @@ class OpenAICompatibleProvider(AIProvider):
         }
         terms = extract_economic_terms_from_text(ctx)
         opt = optimize_allocation(ctx, terms)
+        ledger_entries = [
+            e for e in ledger.load_entries() if e.get("run_id") == run_id
+        ]
 
         return {
             "plan": plan,
@@ -351,6 +356,6 @@ class OpenAICompatibleProvider(AIProvider):
                 "model": result.get("model_used", self._model_name),
                 "used_fallback": bool(result.get("used_fallback", False)),
                 "usages": usages,
-                "ledger_entries": [],
+                "ledger_entries": ledger_entries,
             },
         }

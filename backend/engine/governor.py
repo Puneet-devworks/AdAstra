@@ -9,6 +9,13 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.providers.llm_client import (
+    KNOWN_MODEL_PRICING_PER_1M,
+    UnknownPricingError,
+    estimate_model_cost_usd,
+    get_model_pricing_rates,
+)
+
 
 class BudgetLimitReached(RuntimeError):
     """Raised when a configured API call, token, or USD budget cap is reached."""
@@ -111,39 +118,23 @@ def classify_exception(exc: Exception) -> tuple[str, bool, float | None]:
     return ("unknown_non_retryable", False, None)
 
 
-DEFAULT_MODEL_RATES: dict[str, tuple[float, float]] = {
-    # Official Gemini 3.6 Flash (including gemini-3.5-flash alias) through Dec 31, 2026
-    "gemini-3.5-flash": (0.75, 3.75),
-    "gemini-3.6-flash": (0.75, 3.75),
-    "gemini-3.8-flash": (0.75, 3.75),
-    # Gemini 3.5 Flash-Lite
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-}
+DEFAULT_MODEL_RATES = KNOWN_MODEL_PRICING_PER_1M
 
 
-def get_model_rates(model_name: str) -> tuple[float, float]:
-    """Return (input_usd_per_1m, output_usd_per_1m) using env overrides after .env load."""
-    default_in, default_out = DEFAULT_MODEL_RATES.get(model_name, (0.75, 3.75))
-    if "lite" in model_name.lower():
-        in_env = os.getenv("PRICE_INPUT_FLASH_LITE")
-        out_env = os.getenv("PRICE_OUTPUT_FLASH_LITE")
-    else:
-        in_env = os.getenv("PRICE_INPUT_FLASH")
-        out_env = os.getenv("PRICE_OUTPUT_FLASH")
-    in_rate = float(in_env) if in_env else default_in
-    out_rate = float(out_env) if out_env else default_out
-    return in_rate, out_rate
+def get_model_rates(model_name: str) -> tuple[float, float] | None:
+    """Return (input_usd_per_1m, output_usd_per_1m) using unified pricing or explicit conservative rate."""
+    return get_model_pricing_rates(model_name)
 
 
-def estimate_usage_cost(usage: dict[str, Any]) -> float:
+def estimate_usage_cost(usage: dict[str, Any]) -> float | None:
     p = usage.get("prompt_tokens")
-    o = usage.get("output_tokens")
-    t = usage.get("thinking_tokens") or 0
+    o = usage.get("output_tokens") if usage.get("output_tokens") is not None else usage.get("candidates_tokens")
+    t = usage.get("thinking_tokens") or usage.get("thoughts_tokens") or 0
     if p is None or o is None:
-        return 0.0
-    m = usage.get("model", "gemini-3.5-flash")
-    in_rate, out_rate = get_model_rates(m)
-    return (int(p) / 1_000_000.0) * in_rate + ((int(o) + int(t)) / 1_000_000.0) * out_rate
+        return None
+    m = usage.get("model") or ""
+    cost, known = estimate_model_cost_usd(m, int(p), int(o) + int(t))
+    return cost if known else None
 
 
 def compute_conservative_reservation(
@@ -153,14 +144,20 @@ def compute_conservative_reservation(
     max_output_tokens: int = 4096,
     thinking_budget: int = 1024,
 ) -> tuple[int, float]:
-    """Compute conservative (est_tokens, est_cost_usd) using full max_output_tokens + thinking_budget."""
+    """Compute conservative (est_tokens, est_cost_usd). Blocks paid dispatch if pricing is unknown."""
+    rates = get_model_rates(model_name)
+    if rates is None:
+        raise UnknownPricingError(
+            f"Unknown pricing for model '{model_name}'. Configure ADASTRA_UNKNOWN_MODEL_INPUT_RATE and "
+            "ADASTRA_UNKNOWN_MODEL_OUTPUT_RATE to allow conservative reservation."
+        )
     est_in = max(1000, (payload_chars // 3) + 400)
     for sz in media_sizes_bytes or []:
         est_in += max(2000, min(25000, sz // 150))
     est_out_plus_think = max_output_tokens + thinking_budget
     est_total = est_in + est_out_plus_think
 
-    in_rate, out_rate = get_model_rates(model_name)
+    in_rate, out_rate = rates
     est_cost = (est_in / 1_000_000.0) * in_rate + (est_out_plus_think / 1_000_000.0) * out_rate
     return est_total, round(max(0.0005, est_cost), 6)
 
@@ -305,12 +302,15 @@ class UsageGovernor:
                 self.unknown_reserved_cost_usd += res.est_cost_usd
             else:
                 self.prompt_tokens += int(actual_usage.get("prompt_tokens") or 0)
-                self.output_tokens += int(actual_usage.get("output_tokens") or 0)
-                self.thinking_tokens += int(actual_usage.get("thinking_tokens") or 0)
+                self.output_tokens += int(actual_usage.get("output_tokens") or actual_usage.get("candidates_tokens") or 0)
+                self.thinking_tokens += int(actual_usage.get("thinking_tokens") or actual_usage.get("thoughts_tokens") or 0)
                 self.cached_tokens += int(actual_usage.get("cached_tokens") or 0)
                 self.total_tokens += int(actual_usage.get("total_tokens") or 0)
                 if actual_cost_usd is not None:
                     self.cost_usd += float(actual_cost_usd)
+                else:
+                    # Retain monetary liability when cost is unknown even if tokens are known
+                    self.unknown_reserved_cost_usd += res.est_cost_usd
 
             # Stop new dispatch immediately if actual+unknown cumulative usage exceeds configured limits
             cum_tok = self.prior_tokens + self.prior_unknown_tokens + self.total_tokens + self.unknown_reserved_tokens

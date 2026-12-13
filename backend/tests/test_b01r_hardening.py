@@ -287,14 +287,18 @@ def test_guardrail_persistence_lock_and_cache_invalidation(tmp_path: Path) -> No
     with pytest.raises(ValueError):
         a1.update_guardrail("gr_cutoff", enabled=False)
 
-    # Configurable guardrail persists across restarts
-    updated = a1.update_guardrail("gr_secondary", parameters={"allow_pending_without_bound": True})
+    # Unsafe pending-without-bound bypass is rejected
+    with pytest.raises(ValueError):
+        a1.update_guardrail("gr_secondary", parameters={"allow_pending_without_bound": True})
+
+    # Valid guardrail parameter persists across restarts
+    updated = a1.update_guardrail("gr_experiment", parameters={"min_window_days": 5})
     assert updated is not None
     rev_before = a1.get_state_revision("camp_demo_01")["guardrails_hash"]
 
     a2 = LocalStorageAdapter(db_path=db_file, seed_demo=True)
     gr_list = {g.guardrail_id: g for g in a2.list_guardrails()}
-    assert gr_list["gr_secondary"].parameters.get("allow_pending_without_bound") is True
+    assert gr_list["gr_experiment"].parameters.get("min_window_days") == 5
     assert a2.get_state_revision("camp_demo_01")["guardrails_hash"] == rev_before
 
 
@@ -327,7 +331,7 @@ def test_reports_data_sources_providers_and_date_validation(client: TestClient) 
     )
     assert imp.status_code == 200
     assert imp.json()["valid"] is True
-    assert imp.json()["imported_cases"] == 2
+    assert imp.json()["imported_cases"] == 3
 
     hist = client.get("/api/v1/data-sources/imports")
     assert hist.status_code == 200
@@ -342,3 +346,150 @@ def test_reports_data_sources_providers_and_date_validation(client: TestClient) 
         pdf_resp = client.get(f"/api/v1/reports/{rtype}/export?format=pdf")
         assert pdf_resp.status_code == 200
         assert pdf_resp.content.startswith(b"%PDF-1.4")
+
+
+def test_b01r2_pricing_governance_restoration_and_unknown_cost_liability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.engine.governor import UsageGovernor, compute_conservative_reservation
+    from backend.engine.ledger import ApiAttemptLedger
+    from backend.providers.llm_client import UnknownPricingError
+
+    # 1. Unknown pricing blocks paid dispatch unless explicit conservative rate is set
+    monkeypatch.delenv("ADASTRA_UNKNOWN_MODEL_INPUT_RATE", raising=False)
+    monkeypatch.delenv("ADASTRA_UNKNOWN_MODEL_OUTPUT_RATE", raising=False)
+    with pytest.raises(UnknownPricingError):
+        compute_conservative_reservation("unpriced-custom-model", 1000)
+
+    monkeypatch.setenv("ADASTRA_UNKNOWN_MODEL_INPUT_RATE", "1.0")
+    monkeypatch.setenv("ADASTRA_UNKNOWN_MODEL_OUTPUT_RATE", "2.0")
+    toks, cost = compute_conservative_reservation("unpriced-custom-model", 1000)
+    assert toks > 0 and cost > 0
+
+    # 2. Monetary liability retained when tokens are known but cost is unknown
+    gov = UsageGovernor(max_api_calls=5, max_total_tokens=50000, max_cost_usd=1.0)
+    res = gov.reserve(est_tokens=2000, est_cost_usd=0.05)
+    gov.reconcile(res, {"prompt_tokens": 100, "candidates_tokens": 50, "total_tokens": 150}, actual_cost_usd=None)
+    assert gov.unknown_reserved_cost_usd == pytest.approx(0.05)
+
+    # 3. Restore cumulative governance from ledger across restarts without double counting
+    ledger_path = tmp_path / "gov_ledger.jsonl"
+    ledger = ApiAttemptLedger(path=ledger_path, run_id="run_a")
+    aid = ledger.record_start(
+        case_id="c1",
+        provider="openai",
+        model="gpt-4o-mini",
+        operation_type="planning",
+        attempt_number=1,
+        reserved_tokens=1000,
+        reserved_cost_usd=0.02,
+    )
+    ledger.record_attempt(
+        attempt_id=aid,
+        case_id="c1",
+        provider="openai",
+        model="gpt-4o-mini",
+        operation_type="planning",
+        attempt_number=1,
+        final_status="failed",
+        usage=None,
+        reserved_tokens=1000,
+        reserved_cost_usd=0.02,
+        error_category="timeout",
+    )
+    reg = ProviderRegistry(Settings(ledger_path=str(ledger_path), max_api_calls=5, local_db_path=":memory:"))
+    assert reg.governor.prior_calls == 1
+    assert reg.governor.prior_unknown_cost_usd == pytest.approx(0.02)
+
+
+def test_b01r2_invalid_plan_rejected_and_cache_identity_complete(local_adapter: LocalStorageAdapter) -> None:
+    req = local_adapter.get_demo_request("demo_case_01_cpo")
+    assert req is not None
+    ctx = local_adapter.build_case_context(req)
+
+    # Mocked client returning an invalid budget allocation (exceeds budget)
+    class _BadPlanClient(_FakeLLMClient):
+        def generate_structured(self, **kwargs: Any) -> LLMResponse:
+            resp = super().generate_structured(**kwargs)
+            bad = json.loads(resp.text)
+            bad["allocations"][0]["allocation_usd"] = 9999.0
+            return LLMResponse(text=json.dumps(bad), usage=resp.usage, provider="openai", model="gpt-4o-mini")
+
+    oai_prov = OpenAICompatibleProvider(
+        provider_id="openai",
+        api_key="mock-key",
+        model_name="gpt-4o-mini",
+        llm_client=_BadPlanClient("openai", ctx),
+    )
+    settings = Settings(ai_enabled=True, ai_provider="openai", ai_api_key="mock-key", local_db_path=":memory:")
+    reg = ProviderRegistry(settings)
+    reg.register_provider("openai", oai_prov)
+    orch = OptimizationOrchestrator(adapter=local_adapter, registry=reg)
+
+    dec, _ = orch.run_optimization(OptimizeRequestSchema(**{**req, "use_live_ai": True}))
+    assert dec.validation_passed is False
+    assert dec.allocations == []
+    assert dec.rationale.startswith("REJECTED")
+
+    # Cache identity changes when brief/ab_tests/video_segments/fallback/base_url change
+    rev1 = local_adapter.get_state_revision("camp_demo_01")
+    fp1 = orch.compute_fingerprint(
+        req, use_live_ai=True, provider_id="openai", model_name="gpt-4o-mini",
+        fallback_model=None, base_url="https://api.openai.com/v1", state_rev=rev1,
+    )
+    fp2 = orch.compute_fingerprint(
+        req, use_live_ai=True, provider_id="openai", model_name="gpt-4o-mini",
+        fallback_model="gpt-4o", base_url="https://api.openai.com/v1", state_rev=rev1,
+    )
+    assert fp1 != fp2
+
+
+def test_b01r2_experiments_csv_rollback_and_multipage_pdf(client: TestClient, local_adapter: LocalStorageAdapter) -> None:
+    # 1. Typed experiment parameters (budget_usd, available_inventory_usd, deadline_date)
+    feas = client.post(
+        "/api/v1/experiments/feasibility",
+        json={
+            "campaign_id": "camp_demo_03",
+            "question": "Propose a clean A/B test.",
+            "as_of": "2026-10-15",
+            "budget_usd": 750.0,
+            "available_inventory_usd": 500.0,
+            "deadline_date": "2026-10-30",
+        },
+    )
+    assert feas.status_code == 200
+    assert feas.json()["budget_usd"] == 750.0
+    assert feas.json()["feasible"] is False
+
+    # 2. Invalid calendar date returns 422 JSON cleanly (no ValueError serialization crash)
+    bad_val = client.post(
+        "/api/v1/optimizer/run",
+        json={
+            "campaign_id": "camp_demo_01",
+            "question": "Allocate $300 across scopes.",
+            "budget_usd": 300.0,
+            "objective": "cost_per_outcome",
+            "as_of": "2026-02-30",
+        },
+    )
+    assert bad_val.status_code == 422
+    assert bad_val.json()["error"] == "validation_error"
+
+    # 3. Referential validation rejects unknown scope_id on performance CSV
+    bad_csv = (
+        "delivery_id,campaign_id,scope_id,ad_id,spend_usd,delivery_date,event,outcome_count,reported_on\n"
+        "d_x,camp_demo_01,scope_missing,ad_101,100,2026-10-14,qualifying_order,5,2026-10-15\n"
+    )
+    imp_bad = client.post(
+        "/api/v1/data-sources/import?kind=performance",
+        files={"file": ("bad_ref.csv", bad_csv.encode("utf-8"), "text/csv")},
+    )
+    assert imp_bad.status_code == 200
+    assert imp_bad.json()["valid"] is False
+    assert any("scope_id" in e for e in imp_bad.json()["errors"])
+
+    # 4. Multi-page PDF pagination (no silent truncation)
+    from backend.services.report_service import _build_paginated_pdf
+
+    pdf_bytes = _build_paginated_pdf("Test Report", [f"Row {i}" for i in range(100)], lines_per_page=46)
+    assert b"/Count 3" in pdf_bytes

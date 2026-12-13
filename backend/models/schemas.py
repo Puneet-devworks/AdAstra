@@ -173,11 +173,22 @@ class ExperimentFeasibilityRequest(BaseModel):
     campaign_id: str
     question: str = Field(..., min_length=5)
     as_of: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    budget_usd: float = Field(default=500.0, gt=0, le=10_000_000)
+    available_inventory_usd: float | None = Field(default=None, ge=0)
+    deadline_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
-    @field_validator("as_of")
+    @field_validator("as_of", "deadline_date")
     @classmethod
-    def _validate_exp_date(cls, v: str) -> str:
-        dt.date.fromisoformat(v)
+    def _validate_exp_date(cls, v: str | None) -> str | None:
+        if v is not None:
+            dt.date.fromisoformat(v)
+        return v
+
+    @field_validator("budget_usd", "available_inventory_usd")
+    @classmethod
+    def _validate_exp_finite(cls, v: float | None) -> float | None:
+        if v is not None and not math.isfinite(v):
+            raise ValueError("Numeric value must be finite")
         return v
 
     model_config = {
