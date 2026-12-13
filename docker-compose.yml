@@ -1,0 +1,30 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      ADASTRA_ENVIRONMENT: development
+      ADASTRA_EXECUTION_MODE: ${ADASTRA_EXECUTION_MODE:-demo}
+      ADASTRA_STORAGE_BACKEND: ${ADASTRA_STORAGE_BACKEND:-local}
+      ADASTRA_CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+    depends_on:
+      backend:
+        condition: service_healthy

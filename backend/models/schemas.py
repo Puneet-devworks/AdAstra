@@ -1,0 +1,197 @@
+"""FastAPI Pydantic v2 request/response schemas with Swagger examples."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+from backend.models.domain import (
+    ABComparison,
+    AdVariant,
+    Campaign,
+    CreativeObservation,
+    CreativeSourceType,
+    DeliveryScope,
+    ExecutionModeType,
+    GuardrailConfig,
+    ObjectiveType,
+    OptimizationDecision,
+)
+
+
+class ErrorResponse(BaseModel):
+    error: str
+    message: str
+    details: Any = None
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "error": "validation_error",
+                "message": "Invalid optimization request parameters.",
+                "details": [{"field": "budget_usd", "issue": "Input should be greater than 0"}],
+            }
+        }
+    }
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    app: str
+    version: str
+    environment: str
+    execution_mode: str
+
+
+class ReadinessResponse(BaseModel):
+    ready: bool
+    storage_backend: str
+    storage_ok: bool
+    ai_provider: str
+    ai_configured: bool
+
+
+class SystemCapabilitiesResponse(BaseModel):
+    execution_mode: Literal["demo", "live"]
+    storage_backend: Literal["local", "postgres"]
+    deterministic_available: bool = True
+    live_ai_available: bool
+    ai_provider: str
+    gemini_model: str
+    objectives_supported: list[ObjectiveType]
+    max_upload_bytes: int
+    features: dict[str, bool]
+
+
+class DashboardSummaryResponse(BaseModel):
+    total_campaigns: int
+    total_ads: int
+    total_scopes: int
+    total_decisions: int
+    total_historical_spend_usd: float
+    total_confirmed_outcomes: int
+    avg_cost_per_outcome_usd: float | None = None
+    performance_trends: list[dict[str, Any]] = Field(default_factory=list)
+    scenario_coverage: list[str] = Field(default_factory=list)
+
+
+class CampaignListResponse(BaseModel):
+    campaigns: list[Campaign]
+    total: int
+
+
+class CampaignDetailResponse(BaseModel):
+    campaign: Campaign
+    scopes: list[DeliveryScope]
+    ads: list[AdVariant]
+    deliveries: list[dict[str, Any]]
+
+
+class OptimizeRequestSchema(BaseModel):
+    case_id: str | None = Field(default=None, description="Existing synthetic/imported case ID, or omit for ad-hoc.")
+    campaign_id: str = Field(..., min_length=1)
+    question: str = Field(..., min_length=5)
+    budget_usd: float = Field(..., gt=0, le=10_000_000)
+    objective: ObjectiveType
+    as_of: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    success_event: str = Field(default="qualifying_order", min_length=1)
+    secondary_metric: str = Field(default="complaint_rate", min_length=1)
+    secondary_operator: Literal["<=", ">="] = "<="
+    secondary_limit_pct: float = Field(default=2.0, ge=0, le=100)
+    outcome_value_usd: float | None = Field(default=None, ge=0)
+    incentive_cost_usd: float = Field(default=0.0, ge=0)
+    use_live_ai: bool = Field(
+        default=False,
+        description="If true and server-side GEMINI_API_KEY is configured, runs live Gemini planning; otherwise deterministic.",
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "case_id": "demo_case_01_cpo",
+                "campaign_id": "camp_demo_01",
+                "question": "Allocate $500 across eligible scopes to minimize cost per qualifying_order with complaint_rate <= 2.0%.",
+                "budget_usd": 500.0,
+                "objective": "cost_per_outcome",
+                "as_of": "2026-10-15",
+                "success_event": "qualifying_order",
+                "secondary_metric": "complaint_rate",
+                "secondary_operator": "<=",
+                "secondary_limit_pct": 2.0,
+                "outcome_value_usd": 35.0,
+                "incentive_cost_usd": 5.0,
+                "use_live_ai": False,
+            }
+        }
+    }
+
+
+class OptimizeResponseSchema(BaseModel):
+    decision: OptimizationDecision
+    cache_hit: bool = False
+    execution_mode: ExecutionModeType
+    source_type: CreativeSourceType
+
+
+class DecisionListResponse(BaseModel):
+    decisions: list[OptimizationDecision]
+    total: int
+
+
+class CreativeListResponse(BaseModel):
+    observations: list[CreativeObservation]
+    eligibility_summary: list[dict[str, Any]]
+
+
+class ExperimentListResponse(BaseModel):
+    comparisons: list[ABComparison]
+    feasibility_checks: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ExperimentFeasibilityRequest(BaseModel):
+    campaign_id: str
+    question: str = Field(..., min_length=5)
+    as_of: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "campaign_id": "camp_demo_03",
+                "question": "Propose a clean A/B test comparing ad_301 vs ad_302 for 7 days starting 2026-10-16.",
+                "as_of": "2026-10-15",
+            }
+        }
+    }
+
+
+class GuardrailUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    parameters: dict[str, Any] | None = None
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "enabled": True,
+                "parameters": {"default_secondary_limit_pct": 2.0},
+            }
+        }
+    }
+
+
+class GuardrailListResponse(BaseModel):
+    guardrails: list[GuardrailConfig]
+
+
+class AuditListResponse(BaseModel):
+    decisions: list[OptimizationDecision]
+    ai_usage_ledger: list[dict[str, Any]]
+    usage_summary: dict[str, Any]
+
+
+class CsvImportResponse(BaseModel):
+    valid: bool
+    filename: str
+    row_count: int
+    imported_cases: int
+    errors: list[str] = Field(default_factory=list)
+    preview: list[dict[str, Any]] = Field(default_factory=list)
