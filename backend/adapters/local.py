@@ -180,6 +180,39 @@ class LocalStorageAdapter(StorageAdapter):
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS ai_quotas (
+                    workspace_id TEXT PRIMARY KEY,
+                    max_api_calls INTEGER NOT NULL,
+                    max_total_tokens INTEGER NOT NULL,
+                    max_cost_usd REAL NOT NULL,
+                    max_concurrent_requests INTEGER NOT NULL DEFAULT 4,
+                    rate_limit_per_minute INTEGER NOT NULL DEFAULT 30,
+                    allow_unpriced_models INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ai_reservations (
+                    reservation_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    est_tokens INTEGER NOT NULL,
+                    est_cost_usd REAL NOT NULL,
+                    actual_tokens INTEGER,
+                    actual_cost_usd REAL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    settled_at TEXT,
+                    UNIQUE(workspace_id, request_id)
+                );
+                CREATE TABLE IF NOT EXISTS ai_provider_health (
+                    provider_id TEXT PRIMARY KEY,
+                    state TEXT NOT NULL,
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    last_failure_at TEXT,
+                    opened_until TEXT,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             # Safe migrations for pre-B03 SQLite files
@@ -879,6 +912,286 @@ class LocalStorageAdapter(StorageAdapter):
                 (workspace_id, limit),
             ).fetchall()
         return [json.loads(r["payload_json"]) for r in rows]
+
+    # --- Durable AI Governance, Quotas, Reservations & Provider Health ---
+
+    def _get_or_init_quota_locked(
+        self,
+        workspace_id: str,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        row = self._conn.execute("SELECT * FROM ai_quotas WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        if row:
+            d = dict(row)
+            d["allow_unpriced_models"] = bool(d["allow_unpriced_models"])
+            return d
+        now = _utc_now()
+        q = {
+            "workspace_id": workspace_id,
+            "max_api_calls": default_calls,
+            "max_total_tokens": default_tokens,
+            "max_cost_usd": default_cost_usd,
+            "max_concurrent_requests": 4,
+            "rate_limit_per_minute": 30,
+            "allow_unpriced_models": False,
+            "updated_at": now,
+        }
+        self._conn.execute(
+            """
+            INSERT INTO ai_quotas (workspace_id, max_api_calls, max_total_tokens, max_cost_usd,
+                max_concurrent_requests, rate_limit_per_minute, allow_unpriced_models, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                workspace_id, q["max_api_calls"], q["max_total_tokens"], q["max_cost_usd"],
+                q["max_concurrent_requests"], q["rate_limit_per_minute"], 0, now,
+            ),
+        )
+        self._conn.commit()
+        return q
+
+    def get_ai_quota(
+        self,
+        workspace_id: str = DEMO_WORKSPACE_ID,
+        *,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        with self._lock:
+            return self._get_or_init_quota_locked(workspace_id, default_calls, default_tokens, default_cost_usd)
+
+    def update_ai_quota(
+        self,
+        workspace_id: str,
+        updates: dict[str, Any],
+        *,
+        global_max_calls: int = 25,
+        global_max_tokens: int = 120000,
+        global_max_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        with self._lock:
+            q = self._get_or_init_quota_locked(workspace_id, global_max_calls, global_max_tokens, global_max_cost_usd)
+            if updates.get("max_api_calls") is not None:
+                if int(updates["max_api_calls"]) > global_max_calls:
+                    raise ValueError(f"max_api_calls cannot exceed global cap ({global_max_calls}).")
+                q["max_api_calls"] = int(updates["max_api_calls"])
+            if updates.get("max_total_tokens") is not None:
+                if int(updates["max_total_tokens"]) > global_max_tokens:
+                    raise ValueError(f"max_total_tokens cannot exceed global cap ({global_max_tokens}).")
+                q["max_total_tokens"] = int(updates["max_total_tokens"])
+            if updates.get("max_cost_usd") is not None:
+                if float(updates["max_cost_usd"]) > global_max_cost_usd + 1e-9:
+                    raise ValueError(f"max_cost_usd cannot exceed global cap (${global_max_cost_usd:.4f}).")
+                q["max_cost_usd"] = float(updates["max_cost_usd"])
+            for k in ("max_concurrent_requests", "rate_limit_per_minute"):
+                if updates.get(k) is not None:
+                    q[k] = int(updates[k])
+            if updates.get("allow_unpriced_models") is not None:
+                q["allow_unpriced_models"] = bool(updates["allow_unpriced_models"])
+            q["updated_at"] = _utc_now()
+            self._conn.execute(
+                """
+                UPDATE ai_quotas SET max_api_calls=?, max_total_tokens=?, max_cost_usd=?,
+                    max_concurrent_requests=?, rate_limit_per_minute=?, allow_unpriced_models=?, updated_at=?
+                WHERE workspace_id=?
+                """,
+                (
+                    q["max_api_calls"], q["max_total_tokens"], q["max_cost_usd"],
+                    q["max_concurrent_requests"], q["rate_limit_per_minute"],
+                    1 if q["allow_unpriced_models"] else 0, q["updated_at"], workspace_id,
+                ),
+            )
+            self._conn.commit()
+            return q
+
+    def _compute_usage_locked(self, workspace_id: str, q: dict[str, Any]) -> dict[str, Any]:
+        rows = self._conn.execute(
+            "SELECT * FROM ai_reservations WHERE workspace_id = ? ORDER BY created_at DESC",
+            (workspace_id,),
+        ).fetchall()
+        used_calls = 0
+        used_tokens = 0
+        used_cost = 0.0
+        res_calls = 0
+        res_tokens = 0
+        res_cost = 0.0
+        unknown_liab = 0.0
+        recent: list[dict[str, Any]] = []
+        one_min_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
+        recent_minute_calls = 0
+
+        for idx, r in enumerate(rows):
+            d = dict(r)
+            if idx < 20:
+                recent.append(d)
+            if d["created_at"] >= one_min_ago and d["status"] != "released":
+                recent_minute_calls += 1
+            st = d["status"]
+            if st == "reserved":
+                res_calls += 1
+                res_tokens += int(d["est_tokens"])
+                res_cost += float(d["est_cost_usd"])
+            elif st in ("settled", "failed_unknown"):
+                used_calls += 1
+                used_tokens += int(d["actual_tokens"] if d["actual_tokens"] is not None else d["est_tokens"])
+                if d["actual_cost_usd"] is not None:
+                    used_cost += float(d["actual_cost_usd"])
+                else:
+                    unknown_liab += float(d["est_cost_usd"])
+
+        eff_calls = used_calls + res_calls
+        eff_tokens = used_tokens + res_tokens
+        eff_cost = used_cost + res_cost + unknown_liab
+        return {
+            "workspace_id": workspace_id,
+            "quotas": q,
+            "used_calls": used_calls,
+            "used_tokens": used_tokens,
+            "used_cost_usd": round(used_cost, 6),
+            "reserved_calls": res_calls,
+            "reserved_tokens": res_tokens,
+            "reserved_cost_usd": round(res_cost, 6),
+            "unknown_cost_liability_usd": round(unknown_liab, 6),
+            "remaining_calls": max(0, q["max_api_calls"] - eff_calls),
+            "remaining_tokens": max(0, q["max_total_tokens"] - eff_tokens),
+            "remaining_cost_usd": round(max(0.0, q["max_cost_usd"] - eff_cost), 6),
+            "recent_minute_calls": recent_minute_calls,
+            "recent_reservations": recent,
+        }
+
+    def reserve_ai_budget(
+        self,
+        *,
+        workspace_id: str,
+        request_id: str,
+        provider: str,
+        model: str,
+        est_tokens: int,
+        est_cost_usd: float,
+        global_max_calls: int = 25,
+        global_max_tokens: int = 120000,
+        global_max_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        from backend.engine.governor import BudgetLimitReached
+
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM ai_reservations WHERE workspace_id = ? AND request_id = ?",
+                (workspace_id, request_id),
+            ).fetchone()
+            if existing:
+                return dict(existing)
+
+            q = self._get_or_init_quota_locked(workspace_id, global_max_calls, global_max_tokens, global_max_cost_usd)
+            summary = self._compute_usage_locked(workspace_id, q)
+
+            if summary["reserved_calls"] >= q["max_concurrent_requests"]:
+                raise BudgetLimitReached("Workspace max_concurrent_requests reached.")
+            if summary["recent_minute_calls"] >= q["rate_limit_per_minute"]:
+                raise BudgetLimitReached("Workspace rate_limit_per_minute exceeded.")
+
+            eff_calls = summary["used_calls"] + summary["reserved_calls"] + 1
+            eff_tokens = summary["used_tokens"] + summary["reserved_tokens"] + est_tokens
+            eff_cost = summary["used_cost_usd"] + summary["reserved_cost_usd"] + summary["unknown_cost_liability_usd"] + est_cost_usd
+
+            if eff_calls > min(q["max_api_calls"], global_max_calls):
+                raise BudgetLimitReached("Workspace/global max_api_calls budget reached.")
+            if eff_tokens > min(q["max_total_tokens"], global_max_tokens):
+                raise BudgetLimitReached("Workspace/global max_total_tokens budget reached.")
+            if eff_cost > min(q["max_cost_usd"], global_max_cost_usd) + 1e-9:
+                raise BudgetLimitReached("Workspace/global max_cost_usd budget reached.")
+
+            rid = f"res_{uuid.uuid4().hex[:14]}"
+            now = _utc_now()
+            rec = {
+                "reservation_id": rid,
+                "workspace_id": workspace_id,
+                "request_id": request_id,
+                "provider": provider,
+                "model": model,
+                "est_tokens": est_tokens,
+                "est_cost_usd": est_cost_usd,
+                "actual_tokens": None,
+                "actual_cost_usd": None,
+                "status": "reserved",
+                "created_at": now,
+                "settled_at": None,
+            }
+            self._conn.execute(
+                """
+                INSERT INTO ai_reservations (reservation_id, workspace_id, request_id, provider, model,
+                    est_tokens, est_cost_usd, actual_tokens, actual_cost_usd, status, created_at, settled_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'reserved', ?, NULL)
+                """,
+                (rid, workspace_id, request_id, provider, model, est_tokens, est_cost_usd, now),
+            )
+            self._conn.commit()
+            return rec
+
+    def settle_ai_reservation(
+        self,
+        *,
+        reservation_id: str,
+        actual_tokens: int | None,
+        actual_cost_usd: float | None,
+        status: str = "settled",
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ai_reservations WHERE reservation_id = ?", (reservation_id,)
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            if d["status"] != "reserved":
+                return d
+            now = _utc_now()
+            self._conn.execute(
+                "UPDATE ai_reservations SET actual_tokens=?, actual_cost_usd=?, status=?, settled_at=? WHERE reservation_id=?",
+                (actual_tokens, actual_cost_usd, status, now, reservation_id),
+            )
+            self._conn.commit()
+            d.update({"actual_tokens": actual_tokens, "actual_cost_usd": actual_cost_usd, "status": status, "settled_at": now})
+            return d
+
+    def get_ai_usage_summary(
+        self,
+        workspace_id: str = DEMO_WORKSPACE_ID,
+        *,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        with self._lock:
+            q = self._get_or_init_quota_locked(workspace_id, default_calls, default_tokens, default_cost_usd)
+            return self._compute_usage_locked(workspace_id, q)
+
+    def list_provider_health(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM ai_provider_health").fetchall()
+        return {r["provider_id"]: dict(r) for r in rows}
+
+    def save_provider_health(self, provider_id: str, state: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO ai_provider_health
+                (provider_id, state, failure_count, last_failure_at, opened_until, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    provider_id,
+                    str(state.get("state", "closed")),
+                    int(state.get("failure_count", 0)),
+                    state.get("last_failure_at"),
+                    state.get("opened_until"),
+                    str(state.get("updated_at") or _utc_now()),
+                ),
+            )
+            self._conn.commit()
 
 
 _DEFAULT_ADAPTER: LocalStorageAdapter | None = None

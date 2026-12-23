@@ -54,9 +54,21 @@ export class AdAstraApiClient {
     this.activeWorkspaceId = workspaceId;
   }
 
+  private getCsrfToken(): string | null {
+    if (typeof document === "undefined") return null;
+    const match = document.cookie.match(/(?:^|;\s*)adastra_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  }
+
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const wsHeader: Record<string, string> = this.activeWorkspaceId
       ? { "X-Workspace-Id": this.activeWorkspaceId }
+      : {};
+    const method = (init?.method ?? "GET").toUpperCase();
+    const csrf =
+      method !== "GET" && method !== "HEAD" ? this.getCsrfToken() : null;
+    const csrfHeader: Record<string, string> = csrf
+      ? { "X-CSRF-Token": csrf }
       : {};
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...init,
@@ -64,6 +76,7 @@ export class AdAstraApiClient {
       headers: {
         ...this.defaultHeaders,
         ...wsHeader,
+        ...csrfHeader,
         ...(init?.headers ?? {}),
       },
     });
@@ -130,6 +143,20 @@ export class AdAstraApiClient {
       method: "POST",
       body: JSON.stringify({ email, role }),
     });
+  }
+
+  getAiUsage(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("/api/v1/ai/usage");
+  }
+
+  getAiQuotas(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("/api/v1/ai/quotas");
+  }
+
+  getAiProviderHealth(): Promise<{ providers: Array<Record<string, unknown>> }> {
+    return this.request<{ providers: Array<Record<string, unknown>> }>(
+      "/api/v1/ai/providers/health"
+    );
   }
 
   getHealth(): Promise<HealthResponse> {

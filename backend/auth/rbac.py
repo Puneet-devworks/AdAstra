@@ -40,6 +40,11 @@ def get_current_auth(
 ) -> AuthContext:
     """Resolve authenticated user via Bearer JWT (JWKS) or signed HttpOnly session cookie."""
     if not settings.auth_enabled:
+        if settings.environment in ("production", "staging"):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Authentication cannot be disabled in production or staging.",
+            )
         demo_user = User(
             user_id="usr_dev_bypass",
             oidc_subject="dev_bypass",
@@ -58,11 +63,11 @@ def get_current_auth(
     session_id: str | None = None
     session_ws_id: str | None = None
 
-    # 1. Bearer JWT validation against OIDC JWKS
+    # 1. Bearer access-token validation against OIDC JWKS (rejects ID tokens)
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         try:
-            claims = oidc.validate_token(token)
+            claims = oidc.validate_access_token(token)
         except OIDCError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -75,13 +80,21 @@ def get_current_auth(
             avatar_url=claims.get("picture"),
         )
     else:
-        # 2. Signed HttpOnly session cookie
+        # 2. Signed HttpOnly session cookie + CSRF check on mutating requests
         raw_cookie = request.cookies.get(settings.session_cookie_name)
         if not raw_cookie:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authentication required.",
             )
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            csrf_cookie = request.cookies.get("adastra_csrf")
+            csrf_header = request.headers.get("X-CSRF-Token")
+            if not csrf_cookie or not csrf_header or csrf_cookie != csrf_header:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="CSRF token missing or invalid.",
+                )
         codec = SignedTokenCodec(settings.session_secret)
         payload = codec.decode(raw_cookie)
         if not payload or not payload.get("sid"):

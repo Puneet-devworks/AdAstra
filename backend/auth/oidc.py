@@ -155,6 +155,7 @@ class OIDCClient:
         token: str,
         *,
         expected_nonce: str | None = None,
+        token_kind: str = "any",
     ) -> dict[str, Any]:
         try:
             header = jwt.get_unverified_header(token)
@@ -188,6 +189,20 @@ class OIDCClient:
         except jwt.PyJWTError as exc:
             raise OIDCError(f"JWT validation failed: {exc}") from exc
 
+        token_use = str(claims.get("token_use") or header.get("typ") or "").lower()
+        if token_kind == "access":
+            if token_use == "id" or "nonce" in claims:
+                raise OIDCError("ID tokens cannot be used as Bearer API access tokens.")
+        elif token_kind == "id":
+            if token_use == "access":
+                raise OIDCError("Access tokens cannot be used as OIDC ID tokens.")
+
         if expected_nonce is not None and claims.get("nonce") != expected_nonce:
             raise OIDCError("OIDC nonce mismatch.")
         return claims
+
+    def validate_id_token(self, id_token: str, *, expected_nonce: str | None = None) -> dict[str, Any]:
+        return self.validate_token(id_token, expected_nonce=expected_nonce, token_kind="id")
+
+    def validate_access_token(self, access_token: str) -> dict[str, Any]:
+        return self.validate_token(access_token, token_kind="access")

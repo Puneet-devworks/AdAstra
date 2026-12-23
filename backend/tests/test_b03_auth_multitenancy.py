@@ -187,8 +187,9 @@ def test_oidc_pkce_login_onboarding_session_expiry_and_logout() -> None:
         # Cannot access business APIs before onboarding
         assert tc.get("/api/v1/campaigns").status_code == 403
 
-        # 3. Create workspace (onboarding)
-        r_ws = tc.post("/api/v1/workspaces", json={"name": "Acme Marketing"})
+        # 3. Create workspace (onboarding) with CSRF token
+        csrf_tok = r_cb.cookies.get("adastra_csrf") or ""
+        r_ws = tc.post("/api/v1/workspaces", json={"name": "Acme Marketing"}, headers={"X-CSRF-Token": csrf_tok})
         assert r_ws.status_code == 201
         ws_id = r_ws.json()["workspace"]["workspace_id"]
         assert r_ws.json()["role"] == "Owner"
@@ -199,7 +200,7 @@ def test_oidc_pkce_login_onboarding_session_expiry_and_logout() -> None:
         assert r_camps.json()["total"] == 0
 
         # 4. Logout revokes session
-        r_out = tc.post("/api/v1/auth/logout")
+        r_out = tc.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf_tok})
         assert r_out.status_code == 200
         assert r_out.json()["logged_out"] is True
         assert tc.get("/api/v1/auth/me").status_code == 401

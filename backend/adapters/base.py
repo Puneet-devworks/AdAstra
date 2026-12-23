@@ -267,3 +267,74 @@ class StorageAdapter(ABC):
         self, limit: int = 100, workspace_id: str = DEMO_WORKSPACE_ID
     ) -> list[dict[str, Any]]:
         """List recorded AI inference attempts scoped to workspace."""
+
+    # --- Durable AI Governance, Quotas, Reservations & Provider Health ---
+
+    @abstractmethod
+    def get_ai_quota(
+        self,
+        workspace_id: str = DEMO_WORKSPACE_ID,
+        *,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        """Return durable AI quota configuration for workspace."""
+
+    @abstractmethod
+    def update_ai_quota(
+        self,
+        workspace_id: str,
+        updates: dict[str, Any],
+        *,
+        global_max_calls: int = 25,
+        global_max_tokens: int = 120000,
+        global_max_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        """Update workspace AI quotas (clamped/validated against global caps)."""
+
+    @abstractmethod
+    def reserve_ai_budget(
+        self,
+        *,
+        workspace_id: str,
+        request_id: str,
+        provider: str,
+        model: str,
+        est_tokens: int,
+        est_cost_usd: float,
+        global_max_calls: int = 25,
+        global_max_tokens: int = 120000,
+        global_max_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        """Atomically reserve AI budget for a request (idempotent by workspace_id+request_id)."""
+
+    @abstractmethod
+    def settle_ai_reservation(
+        self,
+        *,
+        reservation_id: str,
+        actual_tokens: int | None,
+        actual_cost_usd: float | None,
+        status: str = "settled",
+    ) -> dict[str, Any] | None:
+        """Idempotently settle an AI budget reservation."""
+
+    @abstractmethod
+    def get_ai_usage_summary(
+        self,
+        workspace_id: str = DEMO_WORKSPACE_ID,
+        *,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        """Compute durable usage, active reservations, unknown-cost liability, and remaining quotas."""
+
+    @abstractmethod
+    def list_provider_health(self) -> dict[str, dict[str, Any]]:
+        """Return persisted circuit-breaker states keyed by provider_id."""
+
+    @abstractmethod
+    def save_provider_health(self, provider_id: str, state: dict[str, Any]) -> None:
+        """Persist circuit-breaker state for a provider."""

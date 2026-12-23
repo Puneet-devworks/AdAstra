@@ -286,3 +286,43 @@ class InvitationCreateRequest(BaseModel):
 
 class MemberRoleUpdateRequest(BaseModel):
     role: WorkspaceRole
+
+
+class AIQuotaConfig(BaseModel):
+    workspace_id: str
+    max_api_calls: int = Field(ge=0)
+    max_total_tokens: int = Field(ge=0)
+    max_cost_usd: float = Field(ge=0.0)
+    max_concurrent_requests: int = Field(ge=1)
+    rate_limit_per_minute: int = Field(ge=1)
+    allow_unpriced_models: bool = False
+    updated_at: str
+
+
+class AIQuotaUpdateRequest(BaseModel):
+    max_api_calls: int | None = Field(default=None, ge=1)
+    max_total_tokens: int | None = Field(default=None, ge=100)
+    max_cost_usd: float | None = Field(default=None, ge=0.0)
+    max_concurrent_requests: int | None = Field(default=None, ge=1, le=50)
+    rate_limit_per_minute: int | None = Field(default=None, ge=1, le=1000)
+    allow_unpriced_models: bool | None = None
+
+
+class AIUsageSummaryResponse(BaseModel):
+    workspace_id: str
+    quotas: AIQuotaConfig
+    used_calls: int
+    used_tokens: int
+    used_cost_usd: float
+    reserved_calls: int
+    reserved_tokens: int
+    reserved_cost_usd: float
+    unknown_cost_liability_usd: float
+    remaining_calls: int
+    remaining_tokens: int
+    remaining_cost_usd: float
+    recent_reservations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AIProviderHealthResponse(BaseModel):
+    providers: list[dict[str, Any]]

@@ -7,6 +7,7 @@ AdAstra is a modular monorepo separating deterministic optimization, persistence
 - `backend/engine/`: Core constraint-aware optimizer (`optimizer.py`), deterministic plan validator (`constraints.py`), bounded uncertainty & experiment feasibility (`feasibility.py`), creative authorization (`creative_auth.py`), evidence enrichment (`evidence_enrichment.py`), API governor (`governor.py`), attempt ledger (`ledger.py`), and generic `LLMClient`-driven `agent.py` + `tools.py` (zero Google SDK imports).
 - `backend/providers/`:
   - `llm_client.py`: Typed `LLMClient` abstraction, `MediaInput`, `ProviderCapabilities`, `UnsupportedModalityError`, and explicit `estimate_model_cost_usd` (unknown models return `cost_known=False`, never inheriting Gemini rates).
+  - `gateway.py`: Production `AIGateway` with durable workspace budget reservations, exponential backoff retries, circuit breakers, safe fallback, secret redaction (`redact_secrets`), and prompt-injection sanitization.
   - `gemini.py`: Exclusive `google.genai` boundary (`GeminiLLMClient` + `GeminiProvider`).
   - `openai_compatible.py`: Reusable `httpx`-based OpenAI-compatible client/provider supporting OpenAI, OpenRouter, DeepSeek, Groq, and Ollama.
   - `registry.py`: `ProviderRegistry` with dependency injection, capability catalog, and cumulative `UsageGovernor`.

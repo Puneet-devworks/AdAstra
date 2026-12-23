@@ -14,6 +14,7 @@ from backend.engine.agent import SYSTEM_INSTRUCTION
 from backend.engine.tools import INSPECTION_PROMPT_VERSION
 from backend.models.domain import AllocationItem, DEMO_WORKSPACE_ID, OptimizationDecision
 from backend.models.schemas import OptimizeRequestSchema
+from backend.providers.gateway import AIGateway
 from backend.providers.registry import ProviderRegistry
 
 
@@ -28,9 +29,11 @@ class OptimizationOrchestrator:
         self,
         adapter: StorageAdapter,
         registry: ProviderRegistry,
+        gateway: AIGateway | None = None,
     ) -> None:
         self._adapter = adapter
         self._registry = registry
+        self._gateway = gateway or AIGateway(adapter=adapter, settings=registry._settings)
         self._inflight_lock = threading.Lock()
         self._inflight_flights: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -151,7 +154,16 @@ class OptimizationOrchestrator:
             ctx = self._adapter.build_case_context(req_dict, workspace_id=workspace_id)
             guardrails = self._adapter.list_guardrails(workspace_id=workspace_id)
             if use_live:
-                result = provider.generate_plan(req_dict, ctx)
+                fallback_pid = self._registry._settings.ai_fallback_provider if hasattr(self._registry._settings, "ai_fallback_provider") else None
+                fb_prov = self._registry.build_live_provider(fallback_pid) if fallback_pid else None
+                result = self._gateway.execute_live_plan(
+                    workspace_id=workspace_id,
+                    request_id=f"{req_dict['case_id']}:{fp}",
+                    primary_provider=provider,
+                    fallback_provider=fb_prov,
+                    request=req_dict,
+                    ctx=ctx,
+                )
             else:
                 result = provider.generate_plan(req_dict, ctx, guardrails=guardrails)
 

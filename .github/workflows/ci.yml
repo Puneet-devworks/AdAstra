@@ -66,3 +66,25 @@ jobs:
           npm audit --audit-level=high
           npm run typecheck
           npm run build
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and run Docker Compose stack
+        run: |
+          docker compose up --build -d
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/ready; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://localhost:8000/health
+          curl -fsS http://localhost:8000/ready
+          curl -fsS -o /dev/null -w "%{http_code}\n" http://localhost:3000 | grep -q "200"
+          test "$(docker compose exec -T backend id -u)" = "10001"
+          test "$(docker compose exec -T frontend id -u)" = "10001"
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down -v

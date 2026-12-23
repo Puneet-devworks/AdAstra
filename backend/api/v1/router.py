@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from backend.api.v1 import (
+    ai_governance,
     audit,
     auth,
     campaigns,
@@ -25,6 +26,7 @@ api_v1_router = APIRouter(prefix="/api/v1")
 
 api_v1_router.include_router(auth.router)
 api_v1_router.include_router(workspaces.router)
+api_v1_router.include_router(ai_governance.router)
 api_v1_router.include_router(dashboard.router)
 api_v1_router.include_router(campaigns.router)
 api_v1_router.include_router(optimizer.router)

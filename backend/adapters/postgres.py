@@ -19,7 +19,10 @@ from backend.adapters.context_builder import build_case_context_from_records
 from backend.adapters.local import MANDATORY_LOCKED_GUARDRAILS
 from backend.adapters.pg_models import (
     ABTestRow,
+    AIProviderHealthRow,
+    AIReservationRow,
     AIUsageLedgerRow,
+    AIWorkspaceQuotaRow,
     AdLimitRow,
     AdVariantRow,
     AuthSessionRow,
@@ -1265,3 +1268,305 @@ class PostgresStorageAdapter(StorageAdapter):
                 .all()
             )
             return [json.loads(r.payload_json) for r in rows]
+
+    # --- Durable AI Governance, Quotas, Reservations & Provider Health ---
+
+    def _get_or_init_quota_pg(
+        self,
+        session: Session,
+        workspace_id: str,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+        for_update: bool = False,
+    ) -> AIWorkspaceQuotaRow:
+        q = session.query(AIWorkspaceQuotaRow).filter(AIWorkspaceQuotaRow.workspace_id == workspace_id)
+        if for_update:
+            q = q.with_for_update()
+        row = q.first()
+        if row is None:
+            row = AIWorkspaceQuotaRow(
+                workspace_id=workspace_id,
+                max_api_calls=default_calls,
+                max_total_tokens=default_tokens,
+                max_cost_usd=default_cost_usd,
+                max_concurrent_requests=4,
+                rate_limit_per_minute=30,
+                allow_unpriced_models=False,
+                updated_at=_utc_now(),
+            )
+            session.add(row)
+            session.flush()
+        return row
+
+    @staticmethod
+    def _quota_to_dict(r: AIWorkspaceQuotaRow) -> dict[str, Any]:
+        return {
+            "workspace_id": r.workspace_id,
+            "max_api_calls": r.max_api_calls,
+            "max_total_tokens": r.max_total_tokens,
+            "max_cost_usd": r.max_cost_usd,
+            "max_concurrent_requests": r.max_concurrent_requests,
+            "rate_limit_per_minute": r.rate_limit_per_minute,
+            "allow_unpriced_models": bool(r.allow_unpriced_models),
+            "updated_at": r.updated_at,
+        }
+
+    def get_ai_quota(
+        self,
+        workspace_id: str = DEMO_WORKSPACE_ID,
+        *,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        with self._session_factory() as session:
+            row = self._get_or_init_quota_pg(session, workspace_id, default_calls, default_tokens, default_cost_usd)
+            session.commit()
+            return self._quota_to_dict(row)
+
+    def update_ai_quota(
+        self,
+        workspace_id: str,
+        updates: dict[str, Any],
+        *,
+        global_max_calls: int = 25,
+        global_max_tokens: int = 120000,
+        global_max_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        with self._session_factory() as session:
+            row = self._get_or_init_quota_pg(
+                session, workspace_id, global_max_calls, global_max_tokens, global_max_cost_usd, for_update=True
+            )
+            if updates.get("max_api_calls") is not None:
+                if int(updates["max_api_calls"]) > global_max_calls:
+                    raise ValueError(f"max_api_calls cannot exceed global cap ({global_max_calls}).")
+                row.max_api_calls = int(updates["max_api_calls"])
+            if updates.get("max_total_tokens") is not None:
+                if int(updates["max_total_tokens"]) > global_max_tokens:
+                    raise ValueError(f"max_total_tokens cannot exceed global cap ({global_max_tokens}).")
+                row.max_total_tokens = int(updates["max_total_tokens"])
+            if updates.get("max_cost_usd") is not None:
+                if float(updates["max_cost_usd"]) > global_max_cost_usd + 1e-9:
+                    raise ValueError(f"max_cost_usd cannot exceed global cap (${global_max_cost_usd:.4f}).")
+                row.max_cost_usd = float(updates["max_cost_usd"])
+            if updates.get("max_concurrent_requests") is not None:
+                row.max_concurrent_requests = int(updates["max_concurrent_requests"])
+            if updates.get("rate_limit_per_minute") is not None:
+                row.rate_limit_per_minute = int(updates["rate_limit_per_minute"])
+            if updates.get("allow_unpriced_models") is not None:
+                row.allow_unpriced_models = bool(updates["allow_unpriced_models"])
+            row.updated_at = _utc_now()
+            session.commit()
+            return self._quota_to_dict(row)
+
+    @staticmethod
+    def _res_to_dict(r: AIReservationRow) -> dict[str, Any]:
+        return {
+            "reservation_id": r.reservation_id,
+            "workspace_id": r.workspace_id,
+            "request_id": r.request_id,
+            "provider": r.provider,
+            "model": r.model,
+            "est_tokens": r.est_tokens,
+            "est_cost_usd": r.est_cost_usd,
+            "actual_tokens": r.actual_tokens,
+            "actual_cost_usd": r.actual_cost_usd,
+            "status": r.status,
+            "created_at": r.created_at,
+            "settled_at": r.settled_at,
+        }
+
+    def _compute_usage_pg(self, session: Session, workspace_id: str, q_dict: dict[str, Any]) -> dict[str, Any]:
+        rows = (
+            session.query(AIReservationRow)
+            .filter(AIReservationRow.workspace_id == workspace_id)
+            .order_by(AIReservationRow.created_at.desc())
+            .all()
+        )
+        used_calls = used_tokens = res_calls = res_tokens = recent_minute_calls = 0
+        used_cost = res_cost = unknown_liab = 0.0
+        one_min_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
+        recent: list[dict[str, Any]] = []
+
+        for idx, r in enumerate(rows):
+            if idx < 20:
+                recent.append(self._res_to_dict(r))
+            if r.created_at >= one_min_ago and r.status != "released":
+                recent_minute_calls += 1
+            if r.status == "reserved":
+                res_calls += 1
+                res_tokens += int(r.est_tokens)
+                res_cost += float(r.est_cost_usd)
+            elif r.status in ("settled", "failed_unknown"):
+                used_calls += 1
+                used_tokens += int(r.actual_tokens if r.actual_tokens is not None else r.est_tokens)
+                if r.actual_cost_usd is not None:
+                    used_cost += float(r.actual_cost_usd)
+                else:
+                    unknown_liab += float(r.est_cost_usd)
+
+        eff_calls = used_calls + res_calls
+        eff_tokens = used_tokens + res_tokens
+        eff_cost = used_cost + res_cost + unknown_liab
+        return {
+            "workspace_id": workspace_id,
+            "quotas": q_dict,
+            "used_calls": used_calls,
+            "used_tokens": used_tokens,
+            "used_cost_usd": round(used_cost, 6),
+            "reserved_calls": res_calls,
+            "reserved_tokens": res_tokens,
+            "reserved_cost_usd": round(res_cost, 6),
+            "unknown_cost_liability_usd": round(unknown_liab, 6),
+            "remaining_calls": max(0, q_dict["max_api_calls"] - eff_calls),
+            "remaining_tokens": max(0, q_dict["max_total_tokens"] - eff_tokens),
+            "remaining_cost_usd": round(max(0.0, q_dict["max_cost_usd"] - eff_cost), 6),
+            "recent_minute_calls": recent_minute_calls,
+            "recent_reservations": recent,
+        }
+
+    def reserve_ai_budget(
+        self,
+        *,
+        workspace_id: str,
+        request_id: str,
+        provider: str,
+        model: str,
+        est_tokens: int,
+        est_cost_usd: float,
+        global_max_calls: int = 25,
+        global_max_tokens: int = 120000,
+        global_max_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        from backend.engine.governor import BudgetLimitReached
+
+        with self._session_factory() as session:
+            # Row-level lock on workspace quota row serializes concurrent reservations across replicas
+            q_row = self._get_or_init_quota_pg(
+                session, workspace_id, global_max_calls, global_max_tokens, global_max_cost_usd, for_update=True
+            )
+            existing = (
+                session.query(AIReservationRow)
+                .filter(AIReservationRow.workspace_id == workspace_id, AIReservationRow.request_id == request_id)
+                .first()
+            )
+            if existing:
+                session.commit()
+                return self._res_to_dict(existing)
+
+            q_dict = self._quota_to_dict(q_row)
+            summary = self._compute_usage_pg(session, workspace_id, q_dict)
+
+            if summary["reserved_calls"] >= q_dict["max_concurrent_requests"]:
+                raise BudgetLimitReached("Workspace max_concurrent_requests reached.")
+            if summary["recent_minute_calls"] >= q_dict["rate_limit_per_minute"]:
+                raise BudgetLimitReached("Workspace rate_limit_per_minute exceeded.")
+
+            eff_calls = summary["used_calls"] + summary["reserved_calls"] + 1
+            eff_tokens = summary["used_tokens"] + summary["reserved_tokens"] + est_tokens
+            eff_cost = summary["used_cost_usd"] + summary["reserved_cost_usd"] + summary["unknown_cost_liability_usd"] + est_cost_usd
+
+            if eff_calls > min(q_dict["max_api_calls"], global_max_calls):
+                raise BudgetLimitReached("Workspace/global max_api_calls budget reached.")
+            if eff_tokens > min(q_dict["max_total_tokens"], global_max_tokens):
+                raise BudgetLimitReached("Workspace/global max_total_tokens budget reached.")
+            if eff_cost > min(q_dict["max_cost_usd"], global_max_cost_usd) + 1e-9:
+                raise BudgetLimitReached("Workspace/global max_cost_usd budget reached.")
+
+            rid = f"res_{uuid.uuid4().hex[:14]}"
+            now = _utc_now()
+            row = AIReservationRow(
+                reservation_id=rid,
+                workspace_id=workspace_id,
+                request_id=request_id,
+                provider=provider,
+                model=model,
+                est_tokens=est_tokens,
+                est_cost_usd=est_cost_usd,
+                actual_tokens=None,
+                actual_cost_usd=None,
+                status="reserved",
+                created_at=now,
+                settled_at=None,
+            )
+            session.add(row)
+            session.commit()
+            return self._res_to_dict(row)
+
+    def settle_ai_reservation(
+        self,
+        *,
+        reservation_id: str,
+        actual_tokens: int | None,
+        actual_cost_usd: float | None,
+        status: str = "settled",
+    ) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = (
+                session.query(AIReservationRow)
+                .filter(AIReservationRow.reservation_id == reservation_id)
+                .with_for_update()
+                .first()
+            )
+            if not row:
+                return None
+            if row.status != "reserved":
+                session.commit()
+                return self._res_to_dict(row)
+            row.actual_tokens = actual_tokens
+            row.actual_cost_usd = actual_cost_usd
+            row.status = status
+            row.settled_at = _utc_now()
+            session.commit()
+            return self._res_to_dict(row)
+
+    def get_ai_usage_summary(
+        self,
+        workspace_id: str = DEMO_WORKSPACE_ID,
+        *,
+        default_calls: int = 25,
+        default_tokens: int = 120000,
+        default_cost_usd: float = 0.50,
+    ) -> dict[str, Any]:
+        with self._session_factory() as session:
+            q_row = self._get_or_init_quota_pg(session, workspace_id, default_calls, default_tokens, default_cost_usd)
+            session.commit()
+            return self._compute_usage_pg(session, workspace_id, self._quota_to_dict(q_row))
+
+    def list_provider_health(self) -> dict[str, dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.query(AIProviderHealthRow).all()
+            return {
+                r.provider_id: {
+                    "provider_id": r.provider_id,
+                    "state": r.state,
+                    "failure_count": r.failure_count,
+                    "last_failure_at": r.last_failure_at,
+                    "opened_until": r.opened_until,
+                    "updated_at": r.updated_at,
+                }
+                for r in rows
+            }
+
+    def save_provider_health(self, provider_id: str, state: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            row = session.get(AIProviderHealthRow, provider_id)
+            now = str(state.get("updated_at") or _utc_now())
+            if row is None:
+                row = AIProviderHealthRow(
+                    provider_id=provider_id,
+                    state=str(state.get("state", "closed")),
+                    failure_count=int(state.get("failure_count", 0)),
+                    last_failure_at=state.get("last_failure_at"),
+                    opened_until=state.get("opened_until"),
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.state = str(state.get("state", "closed"))
+                row.failure_count = int(state.get("failure_count", 0))
+                row.last_failure_at = state.get("last_failure_at")
+                row.opened_until = state.get("opened_until")
+                row.updated_at = now
+            session.commit()

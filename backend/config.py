@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     ai_enabled: bool = False
     ai_provider: str = "gemini"
     ai_model: str | None = None
+    ai_fallback_provider: str | None = None
     ai_fallback_model: str | None = None
     ai_base_url: str | None = None
     ai_api_key: str | None = None
@@ -84,9 +85,10 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ADASTRA_DATABASE_URL (postgresql+psycopg://...) is required when ADASTRA_STORAGE_BACKEND=postgres."
                 )
-        if self.environment == "production":
+        if self.environment in ("production", "staging"):
             if not self.auth_enabled:
-                raise ValueError("Production environment requires ADASTRA_AUTH_ENABLED=true.")
+                raise ValueError(f"{self.environment} environment requires ADASTRA_AUTH_ENABLED=true.")
+        if self.environment == "production":
             if self.session_secret == "dev-insecure-session-secret-change-in-production" or len(self.session_secret) < 32:
                 raise ValueError("Production environment requires a strong ADASTRA_SESSION_SECRET (>= 32 chars).")
             if self.storage_backend != "postgres":

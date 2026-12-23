@@ -379,3 +379,48 @@ class AIUsageLedgerRow(Base):
     attempt_id = Column(String(64), nullable=False, index=True)
     payload_json = Column(Text, nullable=False)
     created_at = Column(String(64), nullable=False)
+
+
+class AIWorkspaceQuotaRow(Base):
+    __tablename__ = "adastra_ai_quotas"
+
+    workspace_id = Column(String(128), primary_key=True)
+    max_api_calls = Column(Integer, nullable=False, default=25)
+    max_total_tokens = Column(Integer, nullable=False, default=120000)
+    max_cost_usd = Column(Float, nullable=False, default=0.50)
+    max_concurrent_requests = Column(Integer, nullable=False, default=4)
+    rate_limit_per_minute = Column(Integer, nullable=False, default=30)
+    allow_unpriced_models = Column(Boolean, nullable=False, default=False)
+    updated_at = Column(String(64), nullable=False)
+
+
+class AIReservationRow(Base):
+    __tablename__ = "adastra_ai_reservations"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "request_id", name="uq_ai_res_ws_req"),
+        Index("ix_ai_res_ws_status", "workspace_id", "status"),
+    )
+
+    reservation_id = Column(String(64), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, index=True)
+    request_id = Column(String(128), nullable=False)
+    provider = Column(String(64), nullable=False)
+    model = Column(String(128), nullable=False)
+    est_tokens = Column(Integer, nullable=False)
+    est_cost_usd = Column(Float, nullable=False)
+    actual_tokens = Column(Integer, nullable=True)
+    actual_cost_usd = Column(Float, nullable=True)
+    status = Column(String(32), nullable=False, default="reserved")
+    created_at = Column(String(64), nullable=False, index=True)
+    settled_at = Column(String(64), nullable=True)
+
+
+class AIProviderHealthRow(Base):
+    __tablename__ = "adastra_ai_provider_health"
+
+    provider_id = Column(String(64), primary_key=True)
+    state = Column(String(32), nullable=False, default="closed")
+    failure_count = Column(Integer, nullable=False, default=0)
+    last_failure_at = Column(String(64), nullable=True)
+    opened_until = Column(String(64), nullable=True)
+    updated_at = Column(String(64), nullable=False)

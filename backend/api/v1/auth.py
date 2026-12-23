@@ -105,10 +105,10 @@ def oidc_callback(
 
     try:
         tokens = oidc.exchange_code(code=code, code_verifier=str(pkce_data["verifier"]))
-        raw_id_token = tokens.get("id_token") or tokens.get("access_token")
+        raw_id_token = tokens.get("id_token")
         if not raw_id_token:
             raise OIDCError("Token response missing id_token.")
-        claims = oidc.validate_token(str(raw_id_token), expected_nonce=str(pkce_data["nonce"]))
+        claims = oidc.validate_id_token(str(raw_id_token), expected_nonce=str(pkce_data["nonce"]))
     except OIDCError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
@@ -140,6 +140,7 @@ def oidc_callback(
         workspaces=[WorkspaceWithRole(workspace=w, role=r) for w, r in workspaces],
         needs_onboarding=(len(workspaces) == 0),
     )
+    csrf_token = secrets.token_urlsafe(24)
     resp = JSONResponse(content=me.model_dump())
     resp.delete_cookie(PKCE_COOKIE_NAME, path="/")
     _set_cookie(
@@ -148,6 +149,15 @@ def oidc_callback(
         value=session_cookie,
         max_age=settings.session_ttl_seconds,
         settings=settings,
+    )
+    resp.set_cookie(
+        key="adastra_csrf",
+        value=csrf_token,
+        max_age=settings.session_ttl_seconds,
+        httponly=False,
+        secure=(settings.environment in ("production", "staging")),
+        samesite="lax",
+        path="/",
     )
     return resp
 
