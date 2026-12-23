@@ -1,4 +1,32 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-adastra}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-adastra_dev_only}
+      POSTGRES_DB: ${POSTGRES_DB:-adastra}
+    ports:
+      - "5432:5432"
+    volumes:
+      - adastra_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-adastra} -d ${POSTGRES_DB:-adastra}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      ADASTRA_DATABASE_URL: ${ADASTRA_DATABASE_URL:-postgresql+psycopg://adastra:adastra_dev_only@postgres:5432/adastra}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   backend:
     build:
       context: .
@@ -6,25 +34,35 @@ services:
     ports:
       - "8000:8000"
     environment:
-      ADASTRA_ENVIRONMENT: development
+      ADASTRA_ENVIRONMENT: ${ADASTRA_ENVIRONMENT:-development}
       ADASTRA_EXECUTION_MODE: ${ADASTRA_EXECUTION_MODE:-demo}
-      ADASTRA_STORAGE_BACKEND: ${ADASTRA_STORAGE_BACKEND:-local}
-      ADASTRA_CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+      ADASTRA_STORAGE_BACKEND: ${ADASTRA_STORAGE_BACKEND:-postgres}
+      ADASTRA_DATABASE_URL: ${ADASTRA_DATABASE_URL:-postgresql+psycopg://adastra:adastra_dev_only@postgres:5432/adastra}
+      ADASTRA_CORS_ORIGINS: ${ADASTRA_CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}
+      ADASTRA_AI_ENABLED: ${ADASTRA_AI_ENABLED:-false}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 15s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')"]
+      interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 6
 
   frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
     ports:
       - "3000:3000"
     environment:
-      NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
     depends_on:
       backend:
         condition: service_healthy
+
+volumes:
+  adastra_pgdata:

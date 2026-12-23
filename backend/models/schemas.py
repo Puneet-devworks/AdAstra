@@ -49,6 +49,8 @@ class ReadinessResponse(BaseModel):
     ready: bool
     storage_backend: str
     storage_ok: bool
+    migrations_ok: bool = True
+    migration_detail: str = "not_applicable"
     ai_provider: str
     ai_configured: bool
 

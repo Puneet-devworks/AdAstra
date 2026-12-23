@@ -14,9 +14,9 @@ AdAstra is a modular monorepo separating deterministic optimization, persistence
 - `backend/adapters/`: `StorageAdapter`, `context_builder.py` (publication, effective, and settlement cutoffs), `LocalStorageAdapter` (SQLite persistence for decisions, guardrails, creative observations, imports, and evidence), and `PostgresStorageAdapter`.
 - `backend/services/`: `OptimizationOrchestrator` (application-scoped single-flight + revision-aware cache), `CampaignService`, `ImportService`, and `ReportService` (CSV & PDF exports).
 
-## PostgreSQL Adapter Limitations
+## PostgreSQL Persistence & Migrations (B02)
 
-`PostgresStorageAdapter` persists optimization decisions and AI usage ledger entries via SQLAlchemy (`adastra_decisions`, `adastra_ai_usage_ledger`). Campaign/evidence/guardrail/import tables currently inherit the `LocalStorageAdapter` in-memory/SQLite behavior unless seeded or extended with full relational ORM tables in a future production migration phase.
+`PostgresStorageAdapter` (`backend/adapters/postgres.py`) persists all 15 business entities (`backend/adapters/pg_models.py`) transactionally in PostgreSQL via `psycopg` 3 and SQLAlchemy, with zero in-memory fallback. Schema lifecycle is managed by Alembic (`alembic.ini`, `backend/migrations/`). See [docs/DEPLOYMENT.md](DEPLOYMENT.md) for migration and Docker Compose instructions.
 
 ## Local Startup & Verification
 

@@ -17,7 +17,7 @@ from backend.services.orchestrator import OptimizationOrchestrator
 from backend.services.report_service import ReportService
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=4)
 def _cached_adapter(
     storage_backend: str,
     local_db_path: str,
@@ -25,7 +25,9 @@ def _cached_adapter(
     execution_mode: str,
 ) -> StorageAdapter:
     seed_demo = execution_mode == "demo"
-    if storage_backend == "postgres" and database_url:
+    if storage_backend == "postgres":
+        if not database_url:
+            raise RuntimeError("ADASTRA_DATABASE_URL is required when storage_backend='postgres'.")
         return PostgresStorageAdapter(database_url=database_url, seed_demo=seed_demo)
     return LocalStorageAdapter(db_path=local_db_path, seed_demo=seed_demo)
 

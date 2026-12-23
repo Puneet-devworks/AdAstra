@@ -1,0 +1,275 @@
+"""SQLAlchemy ORM models for all AdAstra PostgreSQL business entities."""
+
+from __future__ import annotations
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import declarative_base
+
+
+Base = declarative_base()
+
+
+class CampaignRow(Base):
+    __tablename__ = "adastra_campaigns"
+
+    campaign_id = Column(String(128), primary_key=True)
+    title = Column(String(256), nullable=False)
+    objective = Column(String(64), nullable=False)
+    success_event = Column(String(128), nullable=False)
+    secondary_metric = Column(String(128), nullable=False)
+    secondary_operator = Column(String(8), nullable=False, default="<=")
+    secondary_limit_pct = Column(Float, nullable=False)
+    brief_content = Column(Text, nullable=False, default="")
+    status = Column(String(32), nullable=False, default="active")
+
+
+class DeliveryScopeRow(Base):
+    __tablename__ = "adastra_scopes"
+
+    scope_id = Column(String(128), primary_key=True)
+    campaign_id = Column(
+        String(128),
+        ForeignKey("adastra_campaigns.campaign_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    country = Column(String(64), nullable=False, default="")
+    region = Column(String(128), nullable=False, default="")
+    platform = Column(String(64), nullable=False)
+    audience = Column(String(256), nullable=False)
+    language = Column(String(64), nullable=False, default="English")
+    eligible = Column(Boolean, nullable=False, default=True)
+    max_spend_usd = Column(Float, nullable=True)
+
+
+class AdVariantRow(Base):
+    __tablename__ = "adastra_ads"
+
+    ad_id = Column(String(128), primary_key=True)
+    campaign_id = Column(
+        String(128),
+        ForeignKey("adastra_campaigns.campaign_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    ad_source = Column(String(64), nullable=False, default="primary")
+    headline = Column(String(512), nullable=False, default="")
+    ad_copy = Column(Text, nullable=False, default="")
+    media_format = Column(String(32), nullable=False, default="text_only")
+    media_paths_json = Column(Text, nullable=False, default="[]")
+    media_sha256 = Column(String(64), nullable=True)
+    media_asset_count = Column(Integer, nullable=False, default=0)
+
+
+class DeliveryRow(Base):
+    __tablename__ = "adastra_deliveries"
+    __table_args__ = (
+        CheckConstraint("spend_usd >= 0", name="ck_deliveries_spend_nonneg"),
+        Index("ix_deliveries_camp_date", "campaign_id", "delivery_date"),
+    )
+
+    delivery_id = Column(String(128), primary_key=True)
+    campaign_id = Column(
+        String(128),
+        ForeignKey("adastra_campaigns.campaign_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    scope_id = Column(
+        String(128),
+        ForeignKey("adastra_scopes.scope_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    ad_id = Column(
+        String(128),
+        ForeignKey("adastra_ads.ad_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    spend_usd = Column(Float, nullable=False)
+    delivery_date = Column(String(16), nullable=False, index=True)
+    served_duration_ms = Column(Integer, nullable=True)
+
+
+class AdLimitRow(Base):
+    __tablename__ = "adastra_ad_limits"
+    __table_args__ = (Index("ix_ad_limits_pair", "scope_id", "ad_id"),)
+
+    limit_id = Column(String(128), primary_key=True)
+    scope_id = Column(
+        String(128),
+        ForeignKey("adastra_scopes.scope_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    ad_id = Column(
+        String(128),
+        ForeignKey("adastra_ads.ad_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    max_spend_usd = Column(Float, nullable=True)
+    remaining_capacity = Column(Float, nullable=True)
+    reason = Column(Text, nullable=False, default="")
+    effective_on = Column(String(16), nullable=False)
+    reported_on = Column(String(16), nullable=False)
+
+
+class OutcomeReportRow(Base):
+    __tablename__ = "adastra_outcome_reports"
+    __table_args__ = (Index("ix_outcome_del_event", "delivery_id", "event"),)
+
+    report_id = Column(String(128), primary_key=True)
+    delivery_id = Column(
+        String(128),
+        ForeignKey("adastra_deliveries.delivery_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    event = Column(String(128), nullable=False)
+    count = Column(Integer, nullable=True)
+    status = Column(String(32), nullable=False, default="confirmed")
+    reported_on = Column(String(16), nullable=False)
+    settles_on = Column(String(16), nullable=True)
+
+
+class SecondaryReportRow(Base):
+    __tablename__ = "adastra_secondary_reports"
+    __table_args__ = (Index("ix_secondary_del_metric", "delivery_id", "metric"),)
+
+    report_id = Column(String(128), primary_key=True)
+    delivery_id = Column(
+        String(128),
+        ForeignKey("adastra_deliveries.delivery_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    metric = Column(String(128), nullable=False)
+    numerator = Column(Integer, nullable=True)
+    denominator = Column(Integer, nullable=True)
+    status = Column(String(32), nullable=False, default="confirmed")
+    reported_on = Column(String(16), nullable=False)
+    settles_on = Column(String(16), nullable=True)
+
+
+class VideoSegmentRow(Base):
+    __tablename__ = "adastra_video_segments"
+
+    segment_report_id = Column(String(128), primary_key=True)
+    delivery_id = Column(
+        String(128),
+        ForeignKey("adastra_deliveries.delivery_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    segment_start_ms = Column(Integer, nullable=False)
+    segment_end_ms = Column(Integer, nullable=False)
+    playbacks_at_start = Column(Integer, nullable=False)
+    playbacks_at_end = Column(Integer, nullable=False)
+    cta_clicks = Column(Integer, nullable=False)
+    reported_on = Column(String(16), nullable=False)
+
+
+class ABTestRow(Base):
+    __tablename__ = "adastra_ab_tests"
+    __table_args__ = (
+        UniqueConstraint("comparison_id", "arm_id", "delivery_id", name="uq_ab_comp_arm_del"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    comparison_id = Column(String(128), nullable=False, index=True)
+    arm_id = Column(String(128), nullable=False)
+    delivery_id = Column(
+        String(128),
+        ForeignKey("adastra_deliveries.delivery_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    assignment_method = Column(String(128), nullable=False)
+    changed_element = Column(String(256), nullable=False)
+    held_fixed = Column(String(256), nullable=False)
+    reported_on = Column(String(16), nullable=False)
+
+
+class CreativeObservationRow(Base):
+    __tablename__ = "adastra_creative_observations"
+
+    observation_id = Column(String(128), primary_key=True)
+    ad_id = Column(String(128), nullable=False, index=True)
+    sha256 = Column(String(64), nullable=False, index=True)
+    media_path = Column(String(512), nullable=False)
+    source_type = Column(String(64), nullable=False, default="fixture_observation")
+    observation_text = Column(Text, nullable=False)
+    authorized = Column(Boolean, nullable=False, default=True)
+    restrictions_json = Column(Text, nullable=False, default="[]")
+    model_used = Column(String(128), nullable=True)
+    created_at = Column(String(64), nullable=False)
+
+
+class GuardrailRow(Base):
+    __tablename__ = "adastra_guardrails"
+
+    guardrail_id = Column(String(64), primary_key=True)
+    name = Column(String(256), nullable=False)
+    description = Column(Text, nullable=False)
+    enabled = Column(Boolean, nullable=False, default=True)
+    locked = Column(Boolean, nullable=False, default=False)
+    rule_type = Column(String(64), nullable=False)
+    parameters_json = Column(Text, nullable=False, default="{}")
+
+
+class ImportedRequestRow(Base):
+    __tablename__ = "adastra_imported_requests"
+
+    case_id = Column(String(128), primary_key=True)
+    campaign_id = Column(String(128), nullable=False, index=True)
+    payload_json = Column(Text, nullable=False)
+    is_demo = Column(Boolean, nullable=False, default=False)
+
+
+class ImportHistoryRow(Base):
+    __tablename__ = "adastra_import_history"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    import_id = Column(String(64), nullable=False, unique=True)
+    kind = Column(String(32), nullable=False)
+    filename = Column(String(256), nullable=False)
+    row_count = Column(Integer, nullable=False)
+    imported_count = Column(Integer, nullable=False)
+    created_at = Column(String(64), nullable=False)
+
+
+class DecisionRow(Base):
+    __tablename__ = "adastra_decisions"
+    __table_args__ = (
+        Index("ix_decisions_fp_valid", "request_fingerprint", "validation_passed"),
+    )
+
+    decision_id = Column(String(64), primary_key=True)
+    case_id = Column(String(128), nullable=False, index=True)
+    campaign_id = Column(String(128), nullable=False, index=True)
+    request_fingerprint = Column(String(64), nullable=False, index=True)
+    validation_passed = Column(Boolean, nullable=False, default=True)
+    payload_json = Column(Text, nullable=False)
+    created_at = Column(String(64), nullable=False)
+
+
+class AIUsageLedgerRow(Base):
+    __tablename__ = "adastra_ai_usage_ledger"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    attempt_id = Column(String(64), nullable=False, index=True)
+    payload_json = Column(Text, nullable=False)
+    created_at = Column(String(64), nullable=False)

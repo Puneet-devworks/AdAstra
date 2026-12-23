@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -58,6 +58,22 @@ class Settings(BaseSettings):
     max_api_calls: int = 25
     max_total_tokens: int = 120_000
     max_cost_usd: float = 0.50
+
+    @model_validator(mode="after")
+    def _validate_production_config(self) -> "Settings":
+        if self.storage_backend == "postgres":
+            if not self.database_url or not self.database_url.startswith("postgresql"):
+                raise ValueError(
+                    "ADASTRA_DATABASE_URL (postgresql+psycopg://...) is required when ADASTRA_STORAGE_BACKEND=postgres."
+                )
+        if self.environment == "production":
+            if self.storage_backend != "postgres":
+                raise ValueError("Production environment requires ADASTRA_STORAGE_BACKEND=postgres (no local fallback).")
+            if self.execution_mode == "demo":
+                raise ValueError("Production environment cannot run with ADASTRA_EXECUTION_MODE=demo.")
+            if "*" in self.cors_origins and self.cors_allow_credentials:
+                raise ValueError("Wildcard CORS origins cannot be combined with cors_allow_credentials=True in production.")
+        return self
 
 
 @lru_cache(maxsize=1)

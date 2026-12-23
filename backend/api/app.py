@@ -70,17 +70,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @application.get("/ready", response_model=ReadinessResponse, tags=["Health"])
-    def ready() -> ReadinessResponse:
-        adapter = get_storage_adapter(cfg)
+    def ready() -> JSONResponse:
+        try:
+            adapter = get_storage_adapter(cfg)
+            storage_ok = adapter.health_check()
+        except Exception:
+            adapter = None
+            storage_ok = False
+
+        migrations_ok = True
+        migration_detail = "local_sqlite"
+        if cfg.storage_backend == "postgres":
+            if adapter is not None and hasattr(adapter, "migrations_ready"):
+                migrations_ok, migration_detail = adapter.migrations_ready()
+            else:
+                migrations_ok, migration_detail = False, "adapter_unavailable"
+
         registry = get_provider_registry(cfg)
-        storage_ok = adapter.health_check()
         ai_configured = registry.is_live_ai_enabled()
-        return ReadinessResponse(
-            ready=storage_ok,
+        is_ready = bool(storage_ok and migrations_ok)
+        payload = ReadinessResponse(
+            ready=is_ready,
             storage_backend=cfg.storage_backend,
             storage_ok=storage_ok,
+            migrations_ok=migrations_ok,
+            migration_detail=migration_detail,
             ai_provider=cfg.ai_provider if ai_configured else "deterministic",
             ai_configured=ai_configured,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=payload.model_dump(),
         )
 
     application.include_router(api_v1_router)
