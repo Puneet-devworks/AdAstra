@@ -82,9 +82,18 @@ jobs:
           done
           curl -fsS http://localhost:8000/health
           curl -fsS http://localhost:8000/ready
+          for i in $(seq 1 15); do
+            if curl -fsS -o /dev/null http://localhost:3000; then
+              break
+            fi
+            sleep 2
+          done
           curl -fsS -o /dev/null -w "%{http_code}\n" http://localhost:3000 | grep -q "200"
           test "$(docker compose exec -T backend id -u)" = "10001"
           test "$(docker compose exec -T frontend id -u)" = "10001"
+      - name: Dump Docker logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail=100
       - name: Tear down Docker Compose stack
         if: always()
         run: docker compose down -v
