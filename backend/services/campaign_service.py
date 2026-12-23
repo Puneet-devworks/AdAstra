@@ -8,7 +8,7 @@ from typing import Any
 from backend.adapters.base import StorageAdapter
 from backend.engine.creative_auth import evaluate_creative_authorization
 from backend.engine.feasibility import evaluate_experiment_feasibility
-from backend.models.domain import ABComparison, GuardrailConfig
+from backend.models.domain import ABComparison, DEMO_WORKSPACE_ID, GuardrailConfig
 from backend.models.schemas import (
     CampaignDetailResponse,
     CreativeListResponse,
@@ -29,12 +29,13 @@ class CampaignService:
         start_date: str | None = None,
         end_date: str | None = None,
         as_of: str = "2026-10-15",
+        workspace_id: str = DEMO_WORKSPACE_ID,
     ) -> DashboardSummaryResponse:
-        campaigns = self._adapter.list_campaigns()
-        ads = self._adapter.list_ads()
-        scopes = self._adapter.list_scopes()
-        decisions = self._adapter.list_decisions(limit=100)
-        demo_reqs = {r["campaign_id"]: r for r in self._adapter.list_demo_requests()}
+        campaigns = self._adapter.list_campaigns(workspace_id=workspace_id)
+        ads = self._adapter.list_ads(workspace_id=workspace_id)
+        scopes = self._adapter.list_scopes(workspace_id=workspace_id)
+        decisions = self._adapter.list_decisions(limit=100, workspace_id=workspace_id)
+        demo_reqs = {r["campaign_id"]: r for r in self._adapter.list_demo_requests(workspace_id=workspace_id)}
 
         total_spend = 0.0
         total_outcomes = 0
@@ -62,7 +63,7 @@ class CampaignService:
                 "secondary_limit_pct": camp.secondary_limit_pct,
                 "outcome_value_usd": outcome_val,
                 "incentive_cost_usd": incentive_val,
-            })
+            }, workspace_id=workspace_id)
 
             camp_dels = [
                 d
@@ -141,8 +142,10 @@ class CampaignService:
             ],
         )
 
-    def get_campaign_detail(self, campaign_id: str, as_of: str = "2026-10-15") -> CampaignDetailResponse | None:
-        camp = self._adapter.get_campaign(campaign_id)
+    def get_campaign_detail(
+        self, campaign_id: str, as_of: str = "2026-10-15", workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> CampaignDetailResponse | None:
+        camp = self._adapter.get_campaign(campaign_id, workspace_id=workspace_id)
         if camp is None:
             return None
         ctx = self._adapter.build_case_context({
@@ -156,18 +159,20 @@ class CampaignService:
             "secondary_metric": camp.secondary_metric,
             "secondary_operator": camp.secondary_operator,
             "secondary_limit_pct": camp.secondary_limit_pct,
-        })
+        }, workspace_id=workspace_id)
         return CampaignDetailResponse(
             campaign=camp,
-            scopes=self._adapter.list_scopes(campaign_id),
-            ads=self._adapter.list_ads(campaign_id),
+            scopes=self._adapter.list_scopes(campaign_id, workspace_id=workspace_id),
+            ads=self._adapter.list_ads(campaign_id, workspace_id=workspace_id),
             deliveries=ctx.get("deliveries", []),
         )
 
-    def get_creatives_and_eligibility(self, ad_id: str | None = None) -> CreativeListResponse:
-        observations = self._adapter.list_creative_observations(ad_id=ad_id)
+    def get_creatives_and_eligibility(
+        self, ad_id: str | None = None, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> CreativeListResponse:
+        observations = self._adapter.list_creative_observations(ad_id=ad_id, workspace_id=workspace_id)
         eligibility: list[dict[str, Any]] = []
-        for camp in self._adapter.list_campaigns():
+        for camp in self._adapter.list_campaigns(workspace_id=workspace_id):
             ctx = self._adapter.build_case_context({
                 "case_id": f"cre_{camp.campaign_id}",
                 "campaign_id": camp.campaign_id,
@@ -179,7 +184,7 @@ class CampaignService:
                 "secondary_metric": camp.secondary_metric,
                 "secondary_operator": camp.secondary_operator,
                 "secondary_limit_pct": camp.secondary_limit_pct,
-            })
+            }, workspace_id=workspace_id)
             auth = evaluate_creative_authorization(ctx)
             for (aid, sid), res in sorted(auth.get("pair_results", {}).items()):
                 if ad_id is not None and aid != ad_id:
@@ -195,11 +200,15 @@ class CampaignService:
                 })
         return CreativeListResponse(observations=observations, eligibility_summary=eligibility)
 
-    def list_experiments(self, campaign_id: str | None = None) -> list[ABComparison]:
-        return self._adapter.list_ab_comparisons(campaign_id=campaign_id)
+    def list_experiments(
+        self, campaign_id: str | None = None, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[ABComparison]:
+        return self._adapter.list_ab_comparisons(campaign_id=campaign_id, workspace_id=workspace_id)
 
-    def check_experiment_feasibility(self, req: ExperimentFeasibilityRequest) -> dict[str, Any]:
-        camp = self._adapter.get_campaign(req.campaign_id)
+    def check_experiment_feasibility(
+        self, req: ExperimentFeasibilityRequest, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> dict[str, Any]:
+        camp = self._adapter.get_campaign(req.campaign_id, workspace_id=workspace_id)
         if camp is None:
             raise KeyError(f"Campaign '{req.campaign_id}' not found.")
         ctx = self._adapter.build_case_context({
@@ -213,7 +222,7 @@ class CampaignService:
             "secondary_metric": camp.secondary_metric,
             "secondary_operator": camp.secondary_operator,
             "secondary_limit_pct": camp.secondary_limit_pct,
-        })
+        }, workspace_id=workspace_id)
         raw = evaluate_experiment_feasibility(ctx)
         slots = raw.get("slots") or []
         rec = raw.get("recommended_slot")
@@ -249,8 +258,8 @@ class CampaignService:
             },
         }
 
-    def list_guardrails(self) -> list[GuardrailConfig]:
-        return self._adapter.list_guardrails()
+    def list_guardrails(self, workspace_id: str = DEMO_WORKSPACE_ID) -> list[GuardrailConfig]:
+        return self._adapter.list_guardrails(workspace_id=workspace_id)
 
     def update_guardrail(
         self,
@@ -258,5 +267,8 @@ class CampaignService:
         *,
         enabled: bool | None = None,
         parameters: dict[str, Any] | None = None,
+        workspace_id: str = DEMO_WORKSPACE_ID,
     ) -> GuardrailConfig | None:
-        return self._adapter.update_guardrail(guardrail_id, enabled=enabled, parameters=parameters)
+        return self._adapter.update_guardrail(
+            guardrail_id, enabled=enabled, parameters=parameters, workspace_id=workspace_id
+        )

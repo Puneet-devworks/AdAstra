@@ -200,11 +200,11 @@ def test_concurrent_single_flight_deduplication_and_failure_propagation(
     call_count = 0
     orig_build = local_adapter.build_case_context
 
-    def _slow_build(req: dict[str, Any]) -> dict[str, Any]:
+    def _slow_build(req: dict[str, Any], workspace_id: str = "ws_demo") -> dict[str, Any]:
         nonlocal call_count
         call_count += 1
         time.sleep(0.15)
-        return orig_build(req)
+        return orig_build(req, workspace_id=workspace_id)
 
     local_adapter.build_case_context = _slow_build  # type: ignore[method-assign]
     req_schema = OptimizeRequestSchema(

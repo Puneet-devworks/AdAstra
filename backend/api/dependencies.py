@@ -9,6 +9,7 @@ from fastapi import Depends
 from backend.adapters.base import StorageAdapter
 from backend.adapters.local import LocalStorageAdapter
 from backend.adapters.postgres import PostgresStorageAdapter
+from backend.auth.oidc import OIDCClient
 from backend.config import Settings, get_settings
 from backend.providers.registry import ProviderRegistry
 from backend.services.campaign_service import CampaignService
@@ -97,3 +98,21 @@ def get_report_service(
     adapter: StorageAdapter = Depends(get_storage_adapter),
 ) -> ReportService:
     return ReportService(adapter=adapter)
+
+
+_OIDC_CACHE: dict[tuple[str, str, str], OIDCClient] = {}
+
+
+def get_oidc_client(settings: Settings = Depends(get_settings)) -> OIDCClient:
+    key = (settings.oidc_issuer, settings.oidc_client_id, settings.oidc_redirect_uri)
+    client = _OIDC_CACHE.get(key)
+    if client is None:
+        client = OIDCClient(
+            issuer=settings.oidc_issuer,
+            client_id=settings.oidc_client_id,
+            redirect_uri=settings.oidc_redirect_uri,
+            post_logout_redirect_uri=settings.oidc_post_logout_redirect_uri,
+            scopes=settings.oidc_scopes,
+        )
+        _OIDC_CACHE[key] = client
+    return client

@@ -34,15 +34,24 @@ class Settings(BaseSettings):
     local_db_path: str = str(BACKEND_DIR / "data" / "adastra_local.sqlite")
     database_url: str | None = None
 
-    # CORS
+    # CORS & Upload Limits
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
     cors_allow_credentials: bool = True
-
-    # Upload & file safety
     max_upload_bytes: int = 5 * 1024 * 1024  # 5 MB
     allowed_csv_extensions: list[str] = Field(default_factory=lambda: [".csv"])
+
+    # Authentication & OIDC (https://auth.solutioneers.in)
+    auth_enabled: bool = True
+    oidc_issuer: str = "https://auth.solutioneers.in"
+    oidc_client_id: str = "adastra-web"
+    oidc_redirect_uri: str = "http://localhost:3000/auth/callback"
+    oidc_post_logout_redirect_uri: str = "http://localhost:3000/login"
+    oidc_scopes: str = "openid profile email"
+    session_secret: str = "dev-insecure-session-secret-change-in-production"
+    session_cookie_name: str = "adastra_session"
+    session_ttl_seconds: int = 28800
 
     # AI Provider (server-side only; public live inference disabled by default)
     ai_enabled: bool = False
@@ -61,12 +70,25 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_production_config(self) -> "Settings":
+        # Normalize PostgreSQL URLs to postgresql+psycopg://
+        if self.database_url:
+            url = self.database_url.strip()
+            if url.startswith("postgres://"):
+                url = "postgresql+psycopg://" + url[len("postgres://") :]
+            elif url.startswith("postgresql://"):
+                url = "postgresql+psycopg://" + url[len("postgresql://") :]
+            self.database_url = url
+
         if self.storage_backend == "postgres":
-            if not self.database_url or not self.database_url.startswith("postgresql"):
+            if not self.database_url or not self.database_url.startswith("postgresql+psycopg://"):
                 raise ValueError(
                     "ADASTRA_DATABASE_URL (postgresql+psycopg://...) is required when ADASTRA_STORAGE_BACKEND=postgres."
                 )
         if self.environment == "production":
+            if not self.auth_enabled:
+                raise ValueError("Production environment requires ADASTRA_AUTH_ENABLED=true.")
+            if self.session_secret == "dev-insecure-session-secret-change-in-production" or len(self.session_secret) < 32:
+                raise ValueError("Production environment requires a strong ADASTRA_SESSION_SECRET (>= 32 chars).")
             if self.storage_backend != "postgres":
                 raise ValueError("Production environment requires ADASTRA_STORAGE_BACKEND=postgres (no local fallback).")
             if self.execution_mode == "demo":

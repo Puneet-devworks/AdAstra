@@ -12,7 +12,7 @@ from typing import Any
 from backend.adapters.base import StorageAdapter
 from backend.engine.agent import SYSTEM_INSTRUCTION
 from backend.engine.tools import INSPECTION_PROMPT_VERSION
-from backend.models.domain import AllocationItem, OptimizationDecision
+from backend.models.domain import AllocationItem, DEMO_WORKSPACE_ID, OptimizationDecision
 from backend.models.schemas import OptimizeRequestSchema
 from backend.providers.registry import ProviderRegistry
 
@@ -32,12 +32,13 @@ class OptimizationOrchestrator:
         self._adapter = adapter
         self._registry = registry
         self._inflight_lock = threading.Lock()
-        self._inflight_flights: dict[str, dict[str, Any]] = {}
+        self._inflight_flights: dict[tuple[str, str], dict[str, Any]] = {}
 
     def compute_fingerprint(
         self,
         req_dict: dict[str, Any],
         *,
+        workspace_id: str = DEMO_WORKSPACE_ID,
         use_live_ai: bool,
         provider_id: str,
         model_name: str,
@@ -47,6 +48,7 @@ class OptimizationOrchestrator:
     ) -> str:
         payload = json.dumps(
             {
+                "workspace_id": workspace_id,
                 "engine_revision": ENGINE_REVISION,
                 "inspection_prompt_version": INSPECTION_PROMPT_VERSION,
                 "planning_prompt_revision": PLANNING_PROMPT_REVISION,
@@ -77,7 +79,12 @@ class OptimizationOrchestrator:
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
-    def run_optimization(self, payload: OptimizeRequestSchema) -> tuple[OptimizationDecision, bool]:
+    def run_optimization(
+        self,
+        payload: OptimizeRequestSchema,
+        *,
+        workspace_id: str = DEMO_WORKSPACE_ID,
+    ) -> tuple[OptimizationDecision, bool]:
         """Execute optimization with single-flight deduplication and revision-aware caching."""
         if payload.use_live_ai:
             if not self._registry.is_live_ai_enabled():
@@ -102,9 +109,10 @@ class OptimizationOrchestrator:
 
         req_dict = payload.model_dump()
         req_dict["case_id"] = payload.case_id or f"adhoc_{uuid.uuid4().hex[:8]}"
-        state_rev = self._adapter.get_state_revision(req_dict["campaign_id"])
+        state_rev = self._adapter.get_state_revision(req_dict["campaign_id"], workspace_id=workspace_id)
         fp = self.compute_fingerprint(
             req_dict,
+            workspace_id=workspace_id,
             use_live_ai=use_live,
             provider_id=provider_id,
             model_name=model_name,
@@ -113,16 +121,18 @@ class OptimizationOrchestrator:
             state_rev=state_rev,
         )
 
+        flight_key = (workspace_id, fp)
+
         # Single-flight coordination with in-lock cache check (prevents TOCTOU race)
         is_leader = False
         with self._inflight_lock:
-            cached = self._adapter.get_decision_by_fingerprint(fp)
+            cached = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
             if cached is not None and cached.validation_passed:
                 return cached, True
-            flight = self._inflight_flights.get(fp)
+            flight = self._inflight_flights.get(flight_key)
             if flight is None:
                 flight = {"event": threading.Event(), "error": None, "decision": None}
-                self._inflight_flights[fp] = flight
+                self._inflight_flights[flight_key] = flight
                 is_leader = True
 
         if not is_leader:
@@ -132,14 +142,14 @@ class OptimizationOrchestrator:
                 raise flight["error"]
             if flight["decision"] is not None:
                 return flight["decision"], True
-            cached = self._adapter.get_decision_by_fingerprint(fp)
+            cached = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
             if cached is not None and cached.validation_passed:
                 return cached, True
             raise RuntimeError("Concurrent optimization finished without producing a decision.")
 
         try:
-            ctx = self._adapter.build_case_context(req_dict)
-            guardrails = self._adapter.list_guardrails()
+            ctx = self._adapter.build_case_context(req_dict, workspace_id=workspace_id)
+            guardrails = self._adapter.list_guardrails(workspace_id=workspace_id)
             if use_live:
                 result = provider.generate_plan(req_dict, ctx)
             else:
@@ -169,6 +179,7 @@ class OptimizationOrchestrator:
 
             decision = OptimizationDecision(
                 decision_id=f"dec_{uuid.uuid4().hex[:12]}",
+                workspace_id=workspace_id,
                 case_id=req_dict["case_id"],
                 campaign_id=req_dict["campaign_id"],
                 request_fingerprint=fp,
@@ -199,10 +210,10 @@ class OptimizationOrchestrator:
                 created_at=now_iso,
             )
 
-            self._adapter.save_decision(decision)
+            self._adapter.save_decision(decision, workspace_id=workspace_id)
             if ai_usage:
                 for entry in ai_usage.get("ledger_entries", []):
-                    self._adapter.append_ai_usage(entry)
+                    self._adapter.append_ai_usage(entry, workspace_id=workspace_id)
 
             flight["decision"] = decision
             return decision, False
@@ -212,5 +223,5 @@ class OptimizationOrchestrator:
         finally:
             if is_leader:
                 with self._inflight_lock:
-                    self._inflight_flights.pop(fp, None)
+                    self._inflight_flights.pop(flight_key, None)
                 flight["event"].set()

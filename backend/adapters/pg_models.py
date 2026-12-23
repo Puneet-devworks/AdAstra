@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for all AdAstra PostgreSQL business entities."""
+"""SQLAlchemy ORM models for all AdAstra PostgreSQL business and multi-tenant auth entities."""
 
 from __future__ import annotations
 
@@ -20,10 +20,93 @@ from sqlalchemy.orm import declarative_base
 Base = declarative_base()
 
 
+class UserRow(Base):
+    __tablename__ = "adastra_users"
+
+    user_id = Column(String(128), primary_key=True)
+    oidc_subject = Column(String(256), nullable=False, unique=True, index=True)
+    email = Column(String(256), nullable=False, index=True)
+    display_name = Column(String(256), nullable=False, default="")
+    avatar_url = Column(String(512), nullable=True)
+    created_at = Column(String(64), nullable=False)
+
+
+class WorkspaceRow(Base):
+    __tablename__ = "adastra_workspaces"
+
+    workspace_id = Column(String(128), primary_key=True)
+    name = Column(String(256), nullable=False)
+    slug = Column(String(128), nullable=False, unique=True, index=True)
+    is_demo = Column(Boolean, nullable=False, default=False)
+    created_by = Column(String(128), nullable=False)
+    created_at = Column(String(64), nullable=False)
+
+
+class WorkspaceMembershipRow(Base):
+    __tablename__ = "adastra_memberships"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", name="uq_membership_ws_user"),
+        Index("ix_memberships_user_ws", "user_id", "workspace_id"),
+    )
+
+    membership_id = Column(String(128), primary_key=True)
+    workspace_id = Column(
+        String(128),
+        ForeignKey("adastra_workspaces.workspace_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = Column(
+        String(128),
+        ForeignKey("adastra_users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    role = Column(String(32), nullable=False)
+    created_at = Column(String(64), nullable=False)
+
+
+class WorkspaceInvitationRow(Base):
+    __tablename__ = "adastra_invitations"
+
+    invitation_id = Column(String(128), primary_key=True)
+    workspace_id = Column(
+        String(128),
+        ForeignKey("adastra_workspaces.workspace_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    email = Column(String(256), nullable=False, index=True)
+    role = Column(String(32), nullable=False)
+    token_hash = Column(String(128), nullable=False, unique=True, index=True)
+    invited_by = Column(String(128), nullable=False)
+    expires_at = Column(String(64), nullable=False)
+    accepted_at = Column(String(64), nullable=True)
+    created_at = Column(String(64), nullable=False)
+
+
+class AuthSessionRow(Base):
+    __tablename__ = "adastra_sessions"
+
+    session_id = Column(String(128), primary_key=True)
+    user_id = Column(
+        String(128),
+        ForeignKey("adastra_users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    active_workspace_id = Column(String(128), nullable=True)
+    expires_at = Column(String(64), nullable=False, index=True)
+    revoked = Column(Boolean, nullable=False, default=False)
+    created_at = Column(String(64), nullable=False)
+
+
 class CampaignRow(Base):
     __tablename__ = "adastra_campaigns"
+    __table_args__ = (Index("ix_campaigns_ws_id", "workspace_id", "campaign_id"),)
 
     campaign_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     title = Column(String(256), nullable=False)
     objective = Column(String(64), nullable=False)
     success_event = Column(String(128), nullable=False)
@@ -36,8 +119,10 @@ class CampaignRow(Base):
 
 class DeliveryScopeRow(Base):
     __tablename__ = "adastra_scopes"
+    __table_args__ = (Index("ix_scopes_ws_camp", "workspace_id", "campaign_id"),)
 
     scope_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     campaign_id = Column(
         String(128),
         ForeignKey("adastra_campaigns.campaign_id", ondelete="CASCADE"),
@@ -55,8 +140,10 @@ class DeliveryScopeRow(Base):
 
 class AdVariantRow(Base):
     __tablename__ = "adastra_ads"
+    __table_args__ = (Index("ix_ads_ws_camp", "workspace_id", "campaign_id"),)
 
     ad_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     campaign_id = Column(
         String(128),
         ForeignKey("adastra_campaigns.campaign_id", ondelete="CASCADE"),
@@ -77,9 +164,11 @@ class DeliveryRow(Base):
     __table_args__ = (
         CheckConstraint("spend_usd >= 0", name="ck_deliveries_spend_nonneg"),
         Index("ix_deliveries_camp_date", "campaign_id", "delivery_date"),
+        Index("ix_deliveries_ws_camp", "workspace_id", "campaign_id"),
     )
 
     delivery_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     campaign_id = Column(
         String(128),
         ForeignKey("adastra_campaigns.campaign_id", ondelete="CASCADE"),
@@ -108,6 +197,7 @@ class AdLimitRow(Base):
     __table_args__ = (Index("ix_ad_limits_pair", "scope_id", "ad_id"),)
 
     limit_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     scope_id = Column(
         String(128),
         ForeignKey("adastra_scopes.scope_id", ondelete="CASCADE"),
@@ -132,6 +222,7 @@ class OutcomeReportRow(Base):
     __table_args__ = (Index("ix_outcome_del_event", "delivery_id", "event"),)
 
     report_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     delivery_id = Column(
         String(128),
         ForeignKey("adastra_deliveries.delivery_id", ondelete="CASCADE"),
@@ -150,6 +241,7 @@ class SecondaryReportRow(Base):
     __table_args__ = (Index("ix_secondary_del_metric", "delivery_id", "metric"),)
 
     report_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     delivery_id = Column(
         String(128),
         ForeignKey("adastra_deliveries.delivery_id", ondelete="CASCADE"),
@@ -168,6 +260,7 @@ class VideoSegmentRow(Base):
     __tablename__ = "adastra_video_segments"
 
     segment_report_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     delivery_id = Column(
         String(128),
         ForeignKey("adastra_deliveries.delivery_id", ondelete="CASCADE"),
@@ -189,6 +282,7 @@ class ABTestRow(Base):
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     comparison_id = Column(String(128), nullable=False, index=True)
     arm_id = Column(String(128), nullable=False)
     delivery_id = Column(
@@ -205,8 +299,10 @@ class ABTestRow(Base):
 
 class CreativeObservationRow(Base):
     __tablename__ = "adastra_creative_observations"
+    __table_args__ = (Index("ix_obs_ws_ad", "workspace_id", "ad_id"),)
 
     observation_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     ad_id = Column(String(128), nullable=False, index=True)
     sha256 = Column(String(64), nullable=False, index=True)
     media_path = Column(String(512), nullable=False)
@@ -220,8 +316,13 @@ class CreativeObservationRow(Base):
 
 class GuardrailRow(Base):
     __tablename__ = "adastra_guardrails"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "guardrail_id", name="uq_guardrail_ws_id"),
+    )
 
-    guardrail_id = Column(String(64), primary_key=True)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
+    guardrail_id = Column(String(64), nullable=False, index=True)
     name = Column(String(256), nullable=False)
     description = Column(Text, nullable=False)
     enabled = Column(Boolean, nullable=False, default=True)
@@ -232,8 +333,10 @@ class GuardrailRow(Base):
 
 class ImportedRequestRow(Base):
     __tablename__ = "adastra_imported_requests"
+    __table_args__ = (Index("ix_impreq_ws_camp", "workspace_id", "campaign_id"),)
 
     case_id = Column(String(128), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     campaign_id = Column(String(128), nullable=False, index=True)
     payload_json = Column(Text, nullable=False)
     is_demo = Column(Boolean, nullable=False, default=False)
@@ -243,6 +346,7 @@ class ImportHistoryRow(Base):
     __tablename__ = "adastra_import_history"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     import_id = Column(String(64), nullable=False, unique=True)
     kind = Column(String(32), nullable=False)
     filename = Column(String(256), nullable=False)
@@ -254,10 +358,11 @@ class ImportHistoryRow(Base):
 class DecisionRow(Base):
     __tablename__ = "adastra_decisions"
     __table_args__ = (
-        Index("ix_decisions_fp_valid", "request_fingerprint", "validation_passed"),
+        Index("ix_decisions_ws_fp_valid", "workspace_id", "request_fingerprint", "validation_passed"),
     )
 
     decision_id = Column(String(64), primary_key=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     case_id = Column(String(128), nullable=False, index=True)
     campaign_id = Column(String(128), nullable=False, index=True)
     request_fingerprint = Column(String(64), nullable=False, index=True)
@@ -270,6 +375,7 @@ class AIUsageLedgerRow(Base):
     __tablename__ = "adastra_ai_usage_ledger"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    workspace_id = Column(String(128), nullable=False, default="ws_demo", index=True)
     attempt_id = Column(String(64), nullable=False, index=True)
     payload_json = Column(Text, nullable=False)
     created_at = Column(String(64), nullable=False)

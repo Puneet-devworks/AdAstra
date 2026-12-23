@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from backend.adapters.base import StorageAdapter
+from backend.models.domain import DEMO_WORKSPACE_ID
 from backend.models.schemas import CsvImportResponse
 
 
@@ -153,6 +154,7 @@ class ImportService:
         raw_bytes: bytes,
         persist: bool = True,
         kind: Literal["requests", "performance"] = "requests",
+        workspace_id: str = DEMO_WORKSPACE_ID,
     ) -> CsvImportResponse:
         safe_name, reader, pre_errors = self._read_and_check_csv(filename, raw_bytes)
         if pre_errors or reader is None:
@@ -166,7 +168,7 @@ class ImportService:
             )
 
         if kind == "performance":
-            return self._import_performance_csv(safe_name, reader, persist=persist)
+            return self._import_performance_csv(safe_name, reader, persist=persist, workspace_id=workspace_id)
 
         missing_cols = [c for c in REQUIRED_REQUEST_COLUMNS if c not in (reader.fieldnames or [])]
         if missing_cols:
@@ -197,7 +199,7 @@ class ImportService:
 
             if not cid or not camp_id or not question:
                 errors.append(f"Row {idx}: case_id, campaign_id, and question are required.")
-            elif self._adapter.get_campaign(camp_id) is None:
+            elif self._adapter.get_campaign(camp_id, workspace_id=workspace_id) is None:
                 errors.append(f"Row {idx}: unknown campaign_id '{camp_id}'.")
             if obj not in VALID_OBJECTIVES:
                 errors.append(f"Row {idx}: invalid objective '{obj}'.")
@@ -236,7 +238,7 @@ class ImportService:
                 preview=valid_rows[:5],
             )
 
-        imported = self._adapter.save_imported_requests(valid_rows) if persist else 0
+        imported = self._adapter.save_imported_requests(valid_rows, workspace_id=workspace_id) if persist else 0
         if persist:
             self._adapter.record_import_history({
                 "import_id": f"imp_{uuid.uuid4().hex[:10]}",
@@ -245,7 +247,7 @@ class ImportService:
                 "row_count": row_count,
                 "imported_count": imported,
                 "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-            })
+            }, workspace_id=workspace_id)
         return CsvImportResponse(
             valid=True,
             filename=safe_name,
@@ -262,6 +264,7 @@ class ImportService:
         reader: csv.DictReader,
         *,
         persist: bool,
+        workspace_id: str = DEMO_WORKSPACE_ID,
     ) -> CsvImportResponse:
         missing_cols = [c for c in REQUIRED_PERFORMANCE_COLUMNS if c not in (reader.fieldnames or [])]
         if missing_cols:
@@ -294,11 +297,11 @@ class ImportService:
             if not did or not cid or not sid or not aid or not event:
                 errors.append(f"Row {idx}: delivery_id, campaign_id, scope_id, ad_id, and event are required.")
             else:
-                if self._adapter.get_campaign(cid) is None:
+                if self._adapter.get_campaign(cid, workspace_id=workspace_id) is None:
                     errors.append(f"Row {idx}: unknown campaign_id '{cid}'.")
                 else:
-                    valid_scopes = {s.scope_id for s in self._adapter.list_scopes(cid)}
-                    valid_ads = {a.ad_id for a in self._adapter.list_ads(cid)}
+                    valid_scopes = {s.scope_id for s in self._adapter.list_scopes(cid, workspace_id=workspace_id)}
+                    valid_ads = {a.ad_id for a in self._adapter.list_ads(cid, workspace_id=workspace_id)}
                     if sid not in valid_scopes:
                         errors.append(f"Row {idx}: scope_id '{sid}' does not belong to campaign '{cid}'.")
                     if aid not in valid_ads:
@@ -395,7 +398,7 @@ class ImportService:
                 preview=preview[:5],
             )
 
-        imported = self._adapter.save_imported_evidence(records) if persist else 0
+        imported = self._adapter.save_imported_evidence(records, workspace_id=workspace_id) if persist else 0
         if persist:
             self._adapter.record_import_history({
                 "import_id": f"imp_{uuid.uuid4().hex[:10]}",
@@ -404,7 +407,7 @@ class ImportService:
                 "row_count": row_count,
                 "imported_count": imported,
                 "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-            })
+            }, workspace_id=workspace_id)
         return CsvImportResponse(
             valid=True,
             filename=safe_name,

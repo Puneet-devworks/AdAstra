@@ -1,3 +1,37 @@
+export type WorkspaceRole = "Owner" | "Admin" | "Analyst" | "Viewer";
+
+export interface User {
+  user_id: string;
+  oidc_subject: string;
+  email: string;
+  display_name: string;
+  avatar_url?: string | null;
+  created_at: string;
+}
+
+export interface Workspace {
+  workspace_id: string;
+  name: string;
+  slug: string;
+  is_demo: boolean;
+  created_by: string;
+  created_at: string;
+}
+
+export interface WorkspaceWithRole {
+  workspace: Workspace;
+  role: WorkspaceRole;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  user?: User | null;
+  active_workspace_id?: string | null;
+  active_role?: WorkspaceRole | null;
+  workspaces: WorkspaceWithRole[];
+  needs_onboarding: boolean;
+}
+
 export type ObjectiveType =
   | "cost_per_outcome"
   | "max_confirmed_outcomes"

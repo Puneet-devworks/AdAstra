@@ -1,4 +1,5 @@
 import type {
+  AuthMeResponse,
   Campaign,
   DashboardSummaryResponse,
   ErrorResponse,
@@ -12,6 +13,8 @@ import type {
   ReadinessResponse,
   ReportSummaryResponse,
   SystemCapabilitiesResponse,
+  WorkspaceRole,
+  WorkspaceWithRole,
 } from "@/types/api";
 
 export class ApiClientError extends Error {
@@ -33,6 +36,7 @@ export interface ApiClientConfig {
 export class AdAstraApiClient {
   private readonly baseUrl: string;
   private readonly defaultHeaders: Record<string, string>;
+  private activeWorkspaceId: string | null = null;
 
   constructor(config: ApiClientConfig = {}) {
     this.baseUrl = (
@@ -46,11 +50,20 @@ export class AdAstraApiClient {
     };
   }
 
+  setWorkspaceId(workspaceId: string | null): void {
+    this.activeWorkspaceId = workspaceId;
+  }
+
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const wsHeader: Record<string, string> = this.activeWorkspaceId
+      ? { "X-Workspace-Id": this.activeWorkspaceId }
+      : {};
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...init,
+      credentials: "include",
       headers: {
         ...this.defaultHeaders,
+        ...wsHeader,
         ...(init?.headers ?? {}),
       },
     });
@@ -68,6 +81,55 @@ export class AdAstraApiClient {
       );
     }
     return (await res.json()) as T;
+  }
+
+  getAuthMe(): Promise<AuthMeResponse> {
+    return this.request<AuthMeResponse>("/api/v1/auth/me");
+  }
+
+  initiateLogin(signup = false): Promise<{ authorization_url: string; state: string }> {
+    return this.request<{ authorization_url: string; state: string }>(
+      `/api/v1/auth/login?signup=${signup ? "true" : "false"}`
+    );
+  }
+
+  completeOidcCallback(code: string, state: string): Promise<AuthMeResponse> {
+    const qs = new URLSearchParams({ code, state });
+    return this.request<AuthMeResponse>(`/api/v1/auth/callback?${qs.toString()}`);
+  }
+
+  logout(): Promise<{ logged_out: boolean; logout_url: string }> {
+    return this.request<{ logged_out: boolean; logout_url: string }>("/api/v1/auth/logout", {
+      method: "POST",
+    });
+  }
+
+  listWorkspaces(): Promise<WorkspaceWithRole[]> {
+    return this.request<WorkspaceWithRole[]>("/api/v1/workspaces");
+  }
+
+  createWorkspace(name: string): Promise<WorkspaceWithRole> {
+    return this.request<WorkspaceWithRole>("/api/v1/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  switchWorkspace(workspaceId: string): Promise<WorkspaceWithRole> {
+    return this.request<WorkspaceWithRole>(`/api/v1/workspaces/${workspaceId}/switch`, {
+      method: "POST",
+    });
+  }
+
+  createInvitation(
+    workspaceId: string,
+    email: string,
+    role: WorkspaceRole = "Analyst"
+  ): Promise<{ invitation: Record<string, unknown>; invite_token: string }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/invitations`, {
+      method: "POST",
+      body: JSON.stringify({ email, role }),
+    });
   }
 
   getHealth(): Promise<HealthResponse> {

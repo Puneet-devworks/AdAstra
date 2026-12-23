@@ -108,8 +108,9 @@ def test_postgres_migrations_crud_restart_persistence_and_rollback(monkeypatch: 
     alembic_cfg = AlembicConfig(str(REPO_ROOT / "alembic.ini"))
     alembic_cfg.set_main_option("sqlalchemy.url", db_url)
 
-    # Clean slate: downgrade base -> upgrade head
+    # Clean slate: downgrade base -> upgrade 0001 -> upgrade head (0002)
     command.downgrade(alembic_cfg, "base")
+    command.upgrade(alembic_cfg, "0001_initial_schema")
     command.upgrade(alembic_cfg, "head")
 
     # 1. Initialize PostgresStorageAdapter with demo seed and verify readiness=200
@@ -117,7 +118,7 @@ def test_postgres_migrations_crud_restart_persistence_and_rollback(monkeypatch: 
     assert pg1.health_check() is True
     mig_ok, rev = pg1.migrations_ready()
     assert mig_ok is True
-    assert rev == "0001_initial_schema"
+    assert rev == "0002_multi_tenancy_auth"
 
     cfg = Settings(
         environment="staging",

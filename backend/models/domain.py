@@ -9,6 +9,46 @@ from pydantic import BaseModel, Field
 ObjectiveType = Literal["cost_per_outcome", "max_confirmed_outcomes", "net_value"]
 ExecutionModeType = Literal["deterministic", "live_ai"]
 CreativeSourceType = Literal["deterministic", "fixture_observation", "live_gemini"]
+WorkspaceRole = Literal["Owner", "Admin", "Analyst", "Viewer"]
+
+DEMO_WORKSPACE_ID = "ws_demo"
+
+
+class User(BaseModel):
+    user_id: str
+    oidc_subject: str
+    email: str
+    display_name: str = ""
+    avatar_url: str | None = None
+    created_at: str
+
+
+class Workspace(BaseModel):
+    workspace_id: str
+    name: str
+    slug: str
+    is_demo: bool = False
+    created_by: str
+    created_at: str
+
+
+class WorkspaceMembership(BaseModel):
+    membership_id: str
+    workspace_id: str
+    user_id: str
+    role: WorkspaceRole
+    created_at: str
+
+
+class WorkspaceInvitation(BaseModel):
+    invitation_id: str
+    workspace_id: str
+    email: str
+    role: WorkspaceRole
+    invited_by: str
+    expires_at: str
+    accepted_at: str | None = None
+    created_at: str
 
 
 class Campaign(BaseModel):
@@ -178,6 +218,7 @@ class AllocationItem(BaseModel):
 
 class OptimizationDecision(BaseModel):
     decision_id: str
+    workspace_id: str = DEMO_WORKSPACE_ID
     case_id: str
     campaign_id: str
     request_fingerprint: str

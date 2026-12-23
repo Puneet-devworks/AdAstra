@@ -1,4 +1,4 @@
-"""Abstract data and persistence adapter interfaces."""
+"""Abstract data, multi-tenant persistence, and auth/workspace adapter interfaces."""
 
 from __future__ import annotations
 
@@ -10,54 +10,170 @@ from backend.models.domain import (
     AdVariant,
     Campaign,
     CreativeObservation,
+    DEMO_WORKSPACE_ID,
     DeliveryScope,
     GuardrailConfig,
     OptimizationDecision,
+    User,
+    Workspace,
+    WorkspaceInvitation,
+    WorkspaceMembership,
+    WorkspaceRole,
 )
 
 
 class StorageAdapter(ABC):
-    """Unified interface for campaign data retrieval and decision persistence."""
+    """Unified tenant-scoped interface for campaign data, auth/workspaces, and decision persistence."""
 
     @abstractmethod
     def health_check(self) -> bool:
         """Return True if the storage backend is reachable and initialized."""
 
-    @abstractmethod
-    def list_campaigns(self) -> list[Campaign]:
-        """List all campaigns."""
+    # --- Auth, Users, Workspaces, Memberships, Invitations, Sessions ---
 
     @abstractmethod
-    def get_campaign(self, campaign_id: str) -> Campaign | None:
-        """Fetch a single campaign by ID."""
+    def upsert_user(
+        self,
+        *,
+        oidc_subject: str,
+        email: str,
+        display_name: str = "",
+        avatar_url: str | None = None,
+    ) -> User:
+        """Create or update a user by OIDC subject."""
 
     @abstractmethod
-    def list_scopes(self, campaign_id: str | None = None) -> list[DeliveryScope]:
-        """List delivery scopes, optionally filtered by campaign."""
+    def get_user(self, user_id: str) -> User | None:
+        """Fetch a user by user_id."""
 
     @abstractmethod
-    def list_ads(self, campaign_id: str | None = None) -> list[AdVariant]:
-        """List ad variants, optionally filtered by campaign."""
+    def create_workspace(
+        self,
+        *,
+        name: str,
+        slug: str,
+        owner_user_id: str,
+        is_demo: bool = False,
+    ) -> tuple[Workspace, WorkspaceMembership]:
+        """Atomically create a workspace, assign Owner membership, and seed mandatory guardrails."""
 
     @abstractmethod
-    def list_deliveries(self, campaign_id: str | None = None) -> list[dict[str, Any]]:
-        """List delivery records."""
+    def list_user_workspaces(self, user_id: str) -> list[tuple[Workspace, WorkspaceRole]]:
+        """List all workspaces and roles for a user."""
 
     @abstractmethod
-    def list_ab_comparisons(self, campaign_id: str | None = None) -> list[ABComparison]:
-        """List reconstructed A/B comparisons."""
+    def get_membership(self, workspace_id: str, user_id: str) -> WorkspaceMembership | None:
+        """Return verified membership for (workspace_id, user_id) or None."""
 
     @abstractmethod
-    def list_creative_observations(self, ad_id: str | None = None) -> list[CreativeObservation]:
-        """List creative observations (fixture or live Gemini)."""
+    def list_workspace_members(self, workspace_id: str) -> list[dict[str, Any]]:
+        """List members (with user info and role) of a workspace."""
 
     @abstractmethod
-    def save_creative_observation(self, obs: CreativeObservation) -> None:
-        """Persist a creative observation."""
+    def update_member_role(
+        self,
+        workspace_id: str,
+        user_id: str,
+        role: WorkspaceRole,
+    ) -> WorkspaceMembership | None:
+        """Update a member's role in a workspace."""
 
     @abstractmethod
-    def list_guardrails(self) -> list[GuardrailConfig]:
-        """List business guardrail configurations."""
+    def create_invitation(
+        self,
+        *,
+        workspace_id: str,
+        email: str,
+        role: WorkspaceRole,
+        invited_by: str,
+        token_hash: str,
+        expires_at: str,
+    ) -> WorkspaceInvitation:
+        """Persist a workspace member invitation."""
+
+    @abstractmethod
+    def accept_invitation(
+        self,
+        *,
+        token_hash: str,
+        user_id: str,
+        user_email: str,
+    ) -> WorkspaceMembership | None:
+        """Accept an invitation by token_hash and grant membership."""
+
+    @abstractmethod
+    def create_session(
+        self,
+        *,
+        user_id: str,
+        active_workspace_id: str | None,
+        expires_at: str,
+    ) -> dict[str, Any]:
+        """Create a persisted auth session."""
+
+    @abstractmethod
+    def get_session(self, session_id: str) -> dict[str, Any] | None:
+        """Fetch an active, non-revoked session."""
+
+    @abstractmethod
+    def set_session_workspace(self, session_id: str, workspace_id: str) -> None:
+        """Update active_workspace_id on a session."""
+
+    @abstractmethod
+    def revoke_session(self, session_id: str) -> None:
+        """Revoke a session on logout."""
+
+    # --- Tenant-Scoped Business Entities ---
+
+    @abstractmethod
+    def list_campaigns(self, workspace_id: str = DEMO_WORKSPACE_ID) -> list[Campaign]:
+        """List campaigns for workspace."""
+
+    @abstractmethod
+    def get_campaign(
+        self, campaign_id: str, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> Campaign | None:
+        """Fetch a single campaign scoped to workspace."""
+
+    @abstractmethod
+    def list_scopes(
+        self, campaign_id: str | None = None, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[DeliveryScope]:
+        """List delivery scopes for workspace."""
+
+    @abstractmethod
+    def list_ads(
+        self, campaign_id: str | None = None, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[AdVariant]:
+        """List ad variants for workspace."""
+
+    @abstractmethod
+    def list_deliveries(
+        self, campaign_id: str | None = None, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[dict[str, Any]]:
+        """List delivery records for workspace."""
+
+    @abstractmethod
+    def list_ab_comparisons(
+        self, campaign_id: str | None = None, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[ABComparison]:
+        """List reconstructed A/B comparisons for workspace."""
+
+    @abstractmethod
+    def list_creative_observations(
+        self, ad_id: str | None = None, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[CreativeObservation]:
+        """List creative observations for workspace."""
+
+    @abstractmethod
+    def save_creative_observation(
+        self, obs: CreativeObservation, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> None:
+        """Persist a creative observation scoped to workspace."""
+
+    @abstractmethod
+    def list_guardrails(self, workspace_id: str = DEMO_WORKSPACE_ID) -> list[GuardrailConfig]:
+        """List business guardrail configurations for workspace."""
 
     @abstractmethod
     def update_guardrail(
@@ -66,61 +182,88 @@ class StorageAdapter(ABC):
         *,
         enabled: bool | None = None,
         parameters: dict[str, Any] | None = None,
+        workspace_id: str = DEMO_WORKSPACE_ID,
     ) -> GuardrailConfig | None:
-        """Update a guardrail configuration."""
+        """Update a guardrail configuration for workspace."""
 
     @abstractmethod
-    def list_demo_requests(self) -> list[dict[str, Any]]:
-        """Return available demo/imported optimization request cases."""
+    def list_demo_requests(self, workspace_id: str = DEMO_WORKSPACE_ID) -> list[dict[str, Any]]:
+        """Return available optimization request cases for workspace."""
 
     @abstractmethod
-    def get_demo_request(self, case_id: str) -> dict[str, Any] | None:
-        """Return a specific request case by case_id."""
+    def get_demo_request(
+        self, case_id: str, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> dict[str, Any] | None:
+        """Return a specific request case by case_id scoped to workspace."""
 
     @abstractmethod
-    def save_imported_requests(self, rows: list[dict[str, Any]]) -> int:
-        """Persist imported CSV optimization requests."""
+    def save_imported_requests(
+        self, rows: list[dict[str, Any]], workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> int:
+        """Persist imported CSV optimization requests for workspace."""
 
     @abstractmethod
-    def save_imported_evidence(self, records: list[dict[str, Any]]) -> int:
-        """Atomically persist imported campaign/performance evidence records."""
+    def save_imported_evidence(
+        self, records: list[dict[str, Any]], workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> int:
+        """Atomically persist imported campaign/performance evidence records for workspace."""
 
     @abstractmethod
-    def record_import_history(self, entry: dict[str, Any]) -> None:
-        """Persist a CSV import audit entry."""
+    def record_import_history(
+        self, entry: dict[str, Any], workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> None:
+        """Persist a CSV import audit entry for workspace."""
 
     @abstractmethod
-    def list_import_history(self, limit: int = 50) -> list[dict[str, Any]]:
-        """List CSV import history."""
+    def list_import_history(
+        self, limit: int = 50, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[dict[str, Any]]:
+        """List CSV import history for workspace."""
 
     @abstractmethod
-    def get_state_revision(self, campaign_id: str) -> dict[str, str]:
+    def get_state_revision(
+        self, campaign_id: str, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> dict[str, str]:
         """Return deterministic hashes of guardrails, observations, and evidence for cache invalidation."""
 
     @abstractmethod
-    def build_case_context(self, request: dict[str, Any]) -> dict[str, Any]:
-        """Build cutoff-enforced engine context for a given request."""
+    def build_case_context(
+        self, request: dict[str, Any], workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> dict[str, Any]:
+        """Build cutoff-enforced engine context for a given request scoped to workspace."""
 
     @abstractmethod
-    def save_decision(self, decision: OptimizationDecision) -> None:
-        """Persist an optimization decision."""
+    def save_decision(
+        self, decision: OptimizationDecision, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> None:
+        """Persist an optimization decision scoped to workspace."""
 
     @abstractmethod
-    def get_decision(self, decision_id: str) -> OptimizationDecision | None:
-        """Retrieve a decision by decision_id."""
+    def get_decision(
+        self, decision_id: str, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> OptimizationDecision | None:
+        """Retrieve a decision by decision_id scoped to workspace."""
 
     @abstractmethod
-    def get_decision_by_fingerprint(self, fingerprint: str) -> OptimizationDecision | None:
-        """Retrieve cached decision by request fingerprint."""
+    def get_decision_by_fingerprint(
+        self, fingerprint: str, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> OptimizationDecision | None:
+        """Retrieve cached decision by request fingerprint scoped to workspace."""
 
     @abstractmethod
-    def list_decisions(self, limit: int = 50) -> list[OptimizationDecision]:
-        """List recent optimization decisions."""
+    def list_decisions(
+        self, limit: int = 50, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[OptimizationDecision]:
+        """List recent optimization decisions scoped to workspace."""
 
     @abstractmethod
-    def append_ai_usage(self, entry: dict[str, Any]) -> None:
-        """Record an AI inference attempt in the audit ledger."""
+    def append_ai_usage(
+        self, entry: dict[str, Any], workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> None:
+        """Record an AI inference attempt in the audit ledger scoped to workspace."""
 
     @abstractmethod
-    def list_ai_usage(self, limit: int = 100) -> list[dict[str, Any]]:
-        """List recorded AI inference attempts."""
+    def list_ai_usage(
+        self, limit: int = 100, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> list[dict[str, Any]]:
+        """List recorded AI inference attempts scoped to workspace."""

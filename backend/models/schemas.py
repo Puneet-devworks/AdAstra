@@ -18,6 +18,11 @@ from backend.models.domain import (
     GuardrailConfig,
     ObjectiveType,
     OptimizationDecision,
+    User,
+    Workspace,
+    WorkspaceInvitation,
+    WorkspaceMembership,
+    WorkspaceRole,
 )
 
 
@@ -253,3 +258,31 @@ class ReportSummaryResponse(BaseModel):
     ai_usage_ledger: list[dict[str, Any]]
     usage_summary: dict[str, Any]
     available_reports: list[dict[str, Any]]
+
+
+class WorkspaceCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    slug: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$", max_length=80)
+
+
+class WorkspaceWithRole(BaseModel):
+    workspace: Workspace
+    role: WorkspaceRole
+
+
+class AuthMeResponse(BaseModel):
+    authenticated: bool
+    user: User | None = None
+    active_workspace_id: str | None = None
+    active_role: WorkspaceRole | None = None
+    workspaces: list[WorkspaceWithRole] = Field(default_factory=list)
+    needs_onboarding: bool = False
+
+
+class InvitationCreateRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=256)
+    role: WorkspaceRole = "Analyst"
+
+
+class MemberRoleUpdateRequest(BaseModel):
+    role: WorkspaceRole

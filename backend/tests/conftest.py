@@ -25,6 +25,7 @@ def test_settings() -> Settings:
         local_db_path=":memory:",
         gemini_api_key=None,
         ai_enabled=False,
+        auth_enabled=False,
         max_upload_bytes=1024,  # Small limit for upload-limit tests
     )
 

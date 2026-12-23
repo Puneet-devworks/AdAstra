@@ -8,6 +8,7 @@ import json
 from typing import Any, Literal
 
 from backend.adapters.base import StorageAdapter
+from backend.models.domain import DEMO_WORKSPACE_ID
 from backend.services.campaign_service import CampaignService
 
 
@@ -93,9 +94,11 @@ class ReportService:
         self._adapter = adapter
         self._campaign_service = CampaignService(adapter)
 
-    def _collect_rows(self, report_type: ReportType) -> tuple[str, list[str], list[list[Any]]]:
+    def _collect_rows(
+        self, report_type: ReportType, workspace_id: str = DEMO_WORKSPACE_ID
+    ) -> tuple[str, list[str], list[list[Any]]]:
         if report_type == "performance":
-            summary = self._campaign_service.get_dashboard_summary()
+            summary = self._campaign_service.get_dashboard_summary(workspace_id=workspace_id)
             headers = ["campaign_id", "title", "objective", "spend_usd", "confirmed_outcomes", "cost_per_outcome_usd", "net_value_usd"]
             rows = [
                 [
@@ -113,7 +116,7 @@ class ReportService:
             return "AdAstra Campaign Performance Report", headers, rows
 
         if report_type == "optimization":
-            decisions = self._adapter.list_decisions(limit=100)
+            decisions = self._adapter.list_decisions(limit=100, workspace_id=workspace_id)
             headers = [
                 "decision_id",
                 "case_id",
@@ -152,7 +155,7 @@ class ReportService:
             return "AdAstra Optimization Decisions Report", headers, rows
 
         if report_type == "experiment":
-            comps = self._adapter.list_ab_comparisons()
+            comps = self._adapter.list_ab_comparisons(workspace_id=workspace_id)
             headers = ["comparison_id", "campaign_id", "arm_id", "pooled_spend_usd", "pooled_outcomes", "settled"]
             rows: list[list[Any]] = []
             for c in comps:
@@ -167,7 +170,7 @@ class ReportService:
                     ])
             return "AdAstra Experiment Comparisons Report", headers, rows
 
-        ledger = self._adapter.list_ai_usage(limit=100)
+        ledger = self._adapter.list_ai_usage(limit=100, workspace_id=workspace_id)
         headers = ["attempt_id", "case_id", "provider", "model", "operation_type", "final_status", "total_tokens", "estimated_cost_usd"]
         rows = [
             [
@@ -188,8 +191,9 @@ class ReportService:
         self,
         report_type: ReportType,
         fmt: Literal["csv", "pdf"],
+        workspace_id: str = DEMO_WORKSPACE_ID,
     ) -> tuple[bytes, str, str]:
-        title, headers, rows = self._collect_rows(report_type)
+        title, headers, rows = self._collect_rows(report_type, workspace_id=workspace_id)
         if fmt == "csv":
             buf = io.StringIO()
             writer = csv.writer(buf)

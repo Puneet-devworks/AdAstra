@@ -7,6 +7,7 @@ import datetime as dt
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend.api.dependencies import get_campaign_service
+from backend.auth.rbac import AuthContext, require_workspace_role
 from backend.models.schemas import DashboardSummaryResponse, ErrorResponse
 from backend.services.campaign_service import CampaignService
 
@@ -36,10 +37,13 @@ def get_dashboard_summary(
     start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     as_of: str = Query(default="2026-10-15", pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    auth: AuthContext = Depends(require_workspace_role("Viewer")),
     service: CampaignService = Depends(get_campaign_service),
 ) -> DashboardSummaryResponse:
     """Return engine-computed portfolio metrics, time series, and net value under date/cutoff bounds."""
     _validate_opt_date(start_date, "start_date")
     _validate_opt_date(end_date, "end_date")
     _validate_opt_date(as_of, "as_of")
-    return service.get_dashboard_summary(start_date=start_date, end_date=end_date, as_of=as_of)
+    return service.get_dashboard_summary(
+        start_date=start_date, end_date=end_date, as_of=as_of, workspace_id=auth.workspace_id or "ws_demo"
+    )
