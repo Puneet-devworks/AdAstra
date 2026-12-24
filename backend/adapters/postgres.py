@@ -1213,6 +1213,7 @@ class PostgresStorageAdapter(StorageAdapter):
                 decision_id=decision.decision_id,
                 workspace_id=workspace_id,
                 case_id=decision.case_id,
+                campaign_id=decision.campaign_id,
                 request_fingerprint=decision.request_fingerprint,
                 validation_passed=bool(decision.validation_passed),
                 payload_json=decision.model_dump_json(),
