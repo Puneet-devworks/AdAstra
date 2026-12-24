@@ -133,6 +133,8 @@ jobs:
           alembic upgrade head
       - name: Install frontend & Playwright Chromium
         working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
         run: |
           npm ci
           npx playwright install --with-deps chromium
