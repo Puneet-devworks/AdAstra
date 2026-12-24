@@ -118,7 +118,7 @@ class OIDCClient:
             "code_challenge_method": "S256",
         }
         if signup:
-            params["prompt"] = "create"
+            # SecureFlow (oidc-provider) rejects unsupported prompt=create; use screen_hint=signup
             params["screen_hint"] = "signup"
         return f"{auth_ep}?{urlencode(params)}"
 

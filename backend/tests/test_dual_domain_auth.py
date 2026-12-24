@@ -150,3 +150,16 @@ def test_unauthorized_origins_rejected_on_login_and_logout(tmp_path: Path) -> No
         assert r_login.status_code == 403
         r_logout = client.post("/api/v1/auth/logout", headers={"Origin": bad_origin})
         assert r_logout.status_code == 403
+
+
+def test_signup_omits_unsupported_prompt_create_and_keeps_pkce(tmp_path: Path) -> None:
+    client, _ = _make_app(tmp_path)
+    for path in ("/api/v1/auth/signup", "/api/v1/auth/login?signup=true"):
+        resp = client.get(path, headers={"Origin": "https://adastra-5j1.pages.dev"})
+        assert resp.status_code == 200
+        qs = parse_qs(urlsplit(resp.json()["authorization_url"]).query)
+        assert "prompt" not in qs
+        assert qs["screen_hint"] == ["signup"]
+        assert qs["code_challenge_method"] == ["S256"]
+        assert qs["redirect_uri"] == ["https://adastra-5j1.pages.dev/auth/callback"]
+        assert "state" in qs and "nonce" in qs
