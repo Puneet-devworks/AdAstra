@@ -1,3 +1,7 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { apiClient, ApiClientError } from "@/services/apiClient";
 import Link from "next/link";
 
 const CAPABILITIES = [
@@ -54,7 +58,50 @@ const WORKFLOW = [
   },
 ];
 
+type Session = "checking" | "member" | "guest" | "unavailable";
+
 export default function HomePage() {
+  const [session, setSession] = useState<Session>("checking");
+
+  useEffect(() => {
+    let version = 0;
+    async function checkSession() {
+      const request = ++version;
+      try {
+        const { authenticated } = await apiClient.getAuthMe();
+        if (request === version) setSession(authenticated ? "member" : "guest");
+      } catch (error) {
+        if (request === version) {
+          setSession(error instanceof ApiClientError && error.status === 401 ? "guest" : "unavailable");
+        }
+      }
+    }
+
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) void checkSession();
+    }
+
+    void checkSession();
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("focus", checkSession);
+    return () => {
+      version++;
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("focus", checkSession);
+    };
+  }, []);
+
+  function workspaceLink(classes: string) {
+    if (session === "checking") {
+      return <span aria-hidden="true" className={`invisible btn-primary ${classes}`}>Dashboard</span>;
+    }
+    return (
+      <Link href="/dashboard" className={`btn-primary ${classes}`}>
+        {session === "member" ? "Dashboard" : "Open workspace"}
+      </Link>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Header */}
@@ -77,12 +124,18 @@ export default function HomePage() {
           </Link>
 
           <nav aria-label="Landing navigation" className="flex items-center gap-2 sm:gap-3">
-            <Link href="/login" className="btn-secondary text-xs sm:text-sm">
-              Sign In
-            </Link>
-            <Link href="/login" className="btn-primary text-xs sm:text-sm">
-              Get Started
-            </Link>
+            {session === "guest" ? (
+              <>
+                <Link href="/login" className="btn-secondary text-xs sm:text-sm">
+                  Sign In
+                </Link>
+                <Link href="/login" className="btn-primary text-xs sm:text-sm">
+                  Get Started
+                </Link>
+              </>
+            ) : (
+              workspaceLink("text-xs sm:text-sm")
+            )}
           </nav>
         </div>
       </header>
@@ -102,12 +155,18 @@ export default function HomePage() {
             workspaces.
           </p>
           <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-            <Link href="/login" className="btn-primary w-full px-6 py-3 text-sm sm:w-auto">
-              Get Started
-            </Link>
-            <Link href="/login" className="btn-secondary w-full px-6 py-3 text-sm sm:w-auto">
-              Sign In to Workspace
-            </Link>
+            {session === "guest" ? (
+              <>
+                <Link href="/login" className="btn-primary w-full px-6 py-3 text-sm sm:w-auto">
+                  Get Started
+                </Link>
+                <Link href="/login" className="btn-secondary w-full px-6 py-3 text-sm sm:w-auto">
+                  Sign In to Workspace
+                </Link>
+              </>
+            ) : (
+              workspaceLink("w-full px-6 py-3 text-sm sm:w-auto")
+            )}
           </div>
         </section>
 
@@ -175,15 +234,23 @@ export default function HomePage() {
               Ready to optimize your next campaign?
             </h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              Sign in with your SecureFlow account to open your isolated workspace.
+              {session === "guest"
+                ? "Sign in with your SecureFlow account to open your isolated workspace."
+                : "Continue to your workspace to manage campaigns and review results."}
             </p>
             <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
-              <Link href="/login" className="btn-primary w-full px-6 py-2.5 sm:w-auto">
-                Get Started
-              </Link>
-              <Link href="/login" className="btn-secondary w-full px-6 py-2.5 sm:w-auto">
-                Sign In
-              </Link>
+              {session === "guest" ? (
+                <>
+                  <Link href="/login" className="btn-primary w-full px-6 py-2.5 sm:w-auto">
+                    Get Started
+                  </Link>
+                  <Link href="/login" className="btn-secondary w-full px-6 py-2.5 sm:w-auto">
+                    Sign In
+                  </Link>
+                </>
+              ) : (
+                workspaceLink("w-full px-6 py-2.5 sm:w-auto")
+              )}
             </div>
           </div>
         </section>
