@@ -173,7 +173,7 @@ export default function HomePage() {
               Ready to optimize your next campaign?
             </h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              Sign in with your Solutioneers account to open your isolated workspace.
+              Sign in with your SecureFlow account to open your isolated workspace.
             </p>
             <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
               <Link href="/login" className="btn-primary w-full px-6 py-2.5 sm:w-auto">
@@ -189,7 +189,7 @@ export default function HomePage() {
 
       <footer className="border-t border-slate-200 py-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-          AdAstra · Marketing Intelligence &amp; Campaign Optimization by Solutioneers
+          AdAstra · Marketing Intelligence &amp; Campaign Optimization · Secured by SecureFlow
         </div>
       </footer>
     </div>
