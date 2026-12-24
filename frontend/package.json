@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:pages": "NEXT_OUTPUT=export next build",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit"

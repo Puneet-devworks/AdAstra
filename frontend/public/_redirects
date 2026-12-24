@@ -1,0 +1,5 @@
+/audit /reports/ 301
+/guardrails /settings/guardrails/ 301
+/import /settings/data-sources/ 301
+/settings /settings/guardrails/ 301
+/signup /login/ 301

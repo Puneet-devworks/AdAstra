@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     oidc_scopes: str = "openid profile email"
     session_secret: str = "dev-insecure-session-secret-change-in-production"
     session_cookie_name: str = "adastra_session"
+    session_cookie_domain: str | None = None
     session_ttl_seconds: int = 28800
 
     # AI Provider (server-side only; public live inference disabled by default)

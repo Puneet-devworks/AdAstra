@@ -4,7 +4,7 @@
 
 | Layer | Platform | Runtime | Domain |
 | --- | --- | --- | --- |
-| Frontend | Vercel | Next.js 16 / Node.js 22 LTS | `https://adastra.solutioneers.in` |
+| Frontend | Cloudflare Pages (Static Export) | Next.js 16 / Node.js 22 LTS | `https://adastra.solutioneers.in` |
 | Backend API | Northflank | Python 3.12 (`backend/Dockerfile`, UID `10001`) | `https://api.adastra.solutioneers.in` |
 | Database | Managed PostgreSQL 16 | PostgreSQL 16 with TLS | Private/SSL connection string |
 | Identity (OIDC) | Central Solutioneers Auth | OIDC + Authorization Code + PKCE | `https://auth.solutioneers.in` (`client_id`: `adastra-web`) |
@@ -17,7 +17,7 @@
 
 | Record Type | Host | Target | Notes |
 | --- | --- | --- | --- |
-| `CNAME` | `adastra.solutioneers.in` | `cname.vercel-dns.com` | TLS managed by Vercel |
+| `CNAME` | `adastra.solutioneers.in` | `<project>.pages.dev` | TLS managed by Cloudflare Pages |
 | `CNAME` | `api.adastra.solutioneers.in` | Northflank service CNAME | TLS managed by Northflank |
 
 ---
@@ -52,6 +52,7 @@
 | `ADASTRA_OIDC_REDIRECT_URI` | `https://adastra.solutioneers.in/auth/callback` | Yes | Must match OIDC registration |
 | `ADASTRA_OIDC_POST_LOGOUT_REDIRECT_URI` | `https://adastra.solutioneers.in/login` | Yes | Must match OIDC registration |
 | `ADASTRA_SESSION_SECRET` | `<32+ char CSPRNG secret>` | Yes | Stored in secret manager |
+| `ADASTRA_SESSION_COOKIE_DOMAIN` | `.adastra.solutioneers.in` | Yes | Shares `adastra_session` & `adastra_csrf` across `adastra.solutioneers.in` and `api.adastra.solutioneers.in` |
 | `ADASTRA_CORS_ORIGINS` | `["https://adastra.solutioneers.in"]` | Yes | Strict allowlist |
 | `ADASTRA_CORS_ALLOW_CREDENTIALS` | `true` | Yes | Required for HttpOnly session cookie |
 | `ADASTRA_AI_ENABLED` | `false` | Yes | Keep disabled by default |
@@ -59,21 +60,26 @@
 | `ADASTRA_MAX_CONCURRENT_AI_REQUESTS` | `8` | No | Global concurrency cap |
 | `ADASTRA_GLOBAL_RATE_LIMIT_PER_MINUTE` | `60` | No | Global rate limit |
 
-### Frontend (Vercel)
+### Frontend (Cloudflare Pages)
 
 | Variable | Value |
 | --- | --- |
+| `NODE_VERSION` | `22` |
+| `NEXT_OUTPUT` | `export` |
 | `NEXT_PUBLIC_API_BASE_URL` | `https://api.adastra.solutioneers.in` |
 
 ---
 
 ## 5. Build, Migration & Start Commands
 
-- **Frontend (Vercel)**
+- **Frontend (Cloudflare Pages)**
   - Root directory: `frontend`
-  - Install: `npm ci`
-  - Build: `npm run build`
-  - Node.js version: `22.x`
+  - Framework preset: `Next.js (Static HTML Export)`
+  - Build command: `npm run build` (with `NEXT_OUTPUT=export` in environment variables)
+  - Build output directory: `out`
+  - Node.js version: `22`
+  - Edge redirects & security headers: committed in `frontend/public/_redirects` and `frontend/public/_headers` (copied automatically into `out/`).
+  - No Cloudflare Workers, middleware, or SSR runtime required.
 - **Backend (Northflank)**
   - Dockerfile: `backend/Dockerfile` (runs as non-root UID `10001`)
   - Pre-deploy migration job: `alembic upgrade head`
@@ -100,7 +106,7 @@
 ## 7. Rollback & Database Recovery
 
 ### Application Rollback
-1. **Frontend (Vercel)**: Promote the previous production deployment in Vercel Deployments.
+1. **Frontend (Cloudflare Pages)**: Roll back to the previous deployment in Cloudflare Pages Deployments.
 2. **Backend (Northflank)**: Roll back to the previous container image tag.
 3. All migrations from `0001` through `0005_inflight_fencing` are additive and backward-compatible with the prior release; if a schema downgrade is required, run `alembic downgrade <revision>` only after taking a manual snapshot.
 

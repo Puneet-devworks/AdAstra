@@ -61,11 +61,17 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         run: npm ci
-      - name: Audit, typecheck, and build Next.js scaffold
+      - name: Audit, typecheck, and build Next.js (standalone & Cloudflare Pages export)
         run: |
           npm audit --audit-level=high
           npm run typecheck
           npm run build
+          NEXT_OUTPUT=export npm run build
+          test -f out/index.html
+          test -f out/dashboard/index.html
+          test -f out/auth/callback/index.html
+          test -f out/_redirects
+          test -f out/_headers
 
   docker-smoke:
     runs-on: ubuntu-latest
@@ -131,15 +137,18 @@ jobs:
         run: |
           pip install -r backend/requirements.txt
           alembic upgrade head
-      - name: Install frontend & Playwright Chromium
+      - name: Install frontend & Playwright Chromium (static export)
         working-directory: frontend
         env:
           NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
+          NEXT_OUTPUT: export
         run: |
           npm ci
           npx playwright install --with-deps chromium
           npm run build
-      - name: Run full-stack Playwright E2E and capture screenshots
+          test -f out/dashboard/index.html
+          test -f out/auth/callback/index.html
+      - name: Run full-stack Playwright E2E against static export & capture screenshots
         env:
           PYTHONPATH: .
           ADASTRA_ENVIRONMENT: development
@@ -155,10 +164,10 @@ jobs:
         run: |
           uvicorn backend.api.app:app --host 127.0.0.1 --port 8000 &
           BACKEND_PID=$!
-          (cd frontend && npx next start -H 127.0.0.1 -p 3000) &
+          python -m http.server 3000 --bind 127.0.0.1 --directory frontend/out &
           FRONTEND_PID=$!
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8000/ready && curl -fsS -o /dev/null http://127.0.0.1:3000/login; then
+            if curl -fsS http://127.0.0.1:8000/ready && curl -fsS -o /dev/null http://127.0.0.1:3000/login/; then
               break
             fi
             sleep 2

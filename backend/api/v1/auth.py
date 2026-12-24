@@ -38,6 +38,7 @@ def _set_cookie(
         secure=(settings.environment in ("production", "staging")),
         samesite="lax",
         path="/",
+        domain=settings.session_cookie_domain or None,
     )
 
 
@@ -142,7 +143,7 @@ def oidc_callback(
     )
     csrf_token = secrets.token_urlsafe(24)
     resp = JSONResponse(content=me.model_dump())
-    resp.delete_cookie(PKCE_COOKIE_NAME, path="/")
+    resp.delete_cookie(PKCE_COOKIE_NAME, path="/", domain=settings.session_cookie_domain or None)
     _set_cookie(
         resp,
         name=settings.session_cookie_name,
@@ -158,6 +159,7 @@ def oidc_callback(
         secure=(settings.environment in ("production", "staging")),
         samesite="lax",
         path="/",
+        domain=settings.session_cookie_domain or None,
     )
     return resp
 
@@ -197,6 +199,6 @@ def logout(
     except OIDCError:
         logout_url = settings.oidc_post_logout_redirect_uri
     resp = JSONResponse({"logged_out": True, "logout_url": logout_url})
-    resp.delete_cookie(settings.session_cookie_name, path="/")
-    resp.delete_cookie("adastra_csrf", path="/")
+    resp.delete_cookie(settings.session_cookie_name, path="/", domain=settings.session_cookie_domain or None)
+    resp.delete_cookie("adastra_csrf", path="/", domain=settings.session_cookie_domain or None)
     return resp
