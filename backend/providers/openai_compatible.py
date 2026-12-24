@@ -287,6 +287,8 @@ class OpenAICompatibleProvider(AIProvider):
         self,
         request: dict[str, Any],
         ctx: dict[str, Any],
+        *,
+        governor: UsageGovernor | None = None,
     ) -> dict[str, Any]:
         if not self.is_configured():
             raise RuntimeError(f"Provider '{self._provider_id}' credentials/base URL are not configured.")
@@ -308,7 +310,7 @@ class OpenAICompatibleProvider(AIProvider):
             client=client,
             model_name=self._model_name,
             fallback_model=self._fallback_model,
-            governor=self._governor,
+            governor=governor if governor is not None else self._governor,
             ledger=ledger,
             save_trace=False,
             ctx=ctx,

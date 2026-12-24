@@ -118,7 +118,7 @@ def test_postgres_migrations_crud_restart_persistence_and_rollback(monkeypatch: 
     assert pg1.health_check() is True
     mig_ok, rev = pg1.migrations_ready()
     assert mig_ok is True
-    assert rev == "0003_ai_gateway_governance"
+    assert rev == "0004_distributed_safety"
 
     cfg = Settings(
         environment="staging",

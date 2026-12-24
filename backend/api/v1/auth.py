@@ -198,4 +198,5 @@ def logout(
         logout_url = settings.oidc_post_logout_redirect_uri
     resp = JSONResponse({"logged_out": True, "logout_url": logout_url})
     resp.delete_cookie(settings.session_cookie_name, path="/")
+    resp.delete_cookie("adastra_csrf", path="/")
     return resp

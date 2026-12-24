@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     max_api_calls: int = 25
     max_total_tokens: int = 120_000
     max_cost_usd: float = 0.50
+    max_concurrent_ai_requests: int = 8
+    global_rate_limit_per_minute: int = 60
 
     @model_validator(mode="after")
     def _validate_production_config(self) -> "Settings":

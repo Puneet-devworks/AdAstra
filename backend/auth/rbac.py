@@ -28,6 +28,7 @@ class AuthContext:
     workspace_id: str | None
     role: WorkspaceRole | None
     session_id: str | None = None
+    email_verified: bool = True
 
 
 def get_current_auth(
@@ -62,6 +63,7 @@ def get_current_auth(
     user: User | None = None
     session_id: str | None = None
     session_ws_id: str | None = None
+    email_verified: bool = True
 
     # 1. Bearer access-token validation against OIDC JWKS (rejects ID tokens)
     if authorization and authorization.lower().startswith("bearer "):
@@ -73,6 +75,7 @@ def get_current_auth(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=str(exc),
             ) from exc
+        email_verified = claims.get("email_verified") is not False
         user = adapter.upsert_user(
             oidc_subject=str(claims["sub"]),
             email=str(claims.get("email") or f"{claims['sub']}@users.local"),
@@ -138,6 +141,7 @@ def get_current_auth(
         workspace_id=verified_ws_id,
         role=role,
         session_id=session_id,
+        email_verified=email_verified,
     )
 
 

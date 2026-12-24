@@ -133,6 +133,13 @@ def update_member_role(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only workspace Owner can modify Owner role.",
         )
+    if target_mem.role == "Owner" and payload.role != "Owner":
+        owners = [m for m in adapter.list_workspace_members(workspace_id) if m.get("role") == "Owner"]
+        if len(owners) <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot demote the last Owner of a workspace.",
+            )
     updated = adapter.update_member_role(workspace_id, target_user_id, payload.role)
     assert updated is not None
     return updated
@@ -183,6 +190,11 @@ def accept_invitation(
     adapter: StorageAdapter = Depends(get_storage_adapter),
 ) -> WorkspaceMembership:
     """Accept an invitation token as the authenticated user."""
+    if not ctx.email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verified email is required to accept a workspace invitation.",
+        )
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     try:
         mem = adapter.accept_invitation(

@@ -246,6 +246,8 @@ class GeminiProvider(AIProvider):
         self,
         request: dict[str, Any],
         ctx: dict[str, Any],
+        *,
+        governor: UsageGovernor | None = None,
     ) -> dict[str, Any]:
         if not self.is_configured():
             raise RuntimeError("GEMINI_API_KEY is not configured on the server.")
@@ -263,7 +265,7 @@ class GeminiProvider(AIProvider):
             client=client,
             model_name=self._model_name,
             fallback_model=self._fallback_model,
-            governor=self._governor,
+            governor=governor if governor is not None else self._governor,
             ledger=ledger,
             save_trace=False,
             ctx=ctx,

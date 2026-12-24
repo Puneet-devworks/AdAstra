@@ -421,6 +421,20 @@ class AIProviderHealthRow(Base):
     provider_id = Column(String(64), primary_key=True)
     state = Column(String(32), nullable=False, default="closed")
     failure_count = Column(Integer, nullable=False, default=0)
+    probe_in_flight = Column(Boolean, nullable=False, default=False)
     last_failure_at = Column(String(64), nullable=True)
     opened_until = Column(String(64), nullable=True)
+    updated_at = Column(String(64), nullable=False)
+
+
+class InflightRequestRow(Base):
+    __tablename__ = "adastra_inflight_requests"
+
+    workspace_id = Column(String(128), primary_key=True)
+    request_fingerprint = Column(String(64), primary_key=True)
+    owner_id = Column(String(64), nullable=False)
+    status = Column(String(32), nullable=False, default="running")
+    decision_id = Column(String(64), nullable=True)
+    error_message = Column(Text, nullable=True)
+    expires_at = Column(String(64), nullable=False)
     updated_at = Column(String(64), nullable=False)

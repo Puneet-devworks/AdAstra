@@ -306,6 +306,8 @@ class StorageAdapter(ABC):
         global_max_calls: int = 25,
         global_max_tokens: int = 120000,
         global_max_cost_usd: float = 0.50,
+        global_max_concurrent: int = 8,
+        global_rate_limit_per_minute: int = 60,
     ) -> dict[str, Any]:
         """Atomically reserve AI budget for a request (idempotent by workspace_id+request_id)."""
 
@@ -319,6 +321,10 @@ class StorageAdapter(ABC):
         status: str = "settled",
     ) -> dict[str, Any] | None:
         """Idempotently settle an AI budget reservation."""
+
+    @abstractmethod
+    def reconcile_stale_reservations(self, max_age_seconds: int = 300) -> int:
+        """Reconcile stale 'reserved' reservations into 'unknown_liability' without releasing budget."""
 
     @abstractmethod
     def get_ai_usage_summary(
@@ -338,3 +344,44 @@ class StorageAdapter(ABC):
     @abstractmethod
     def save_provider_health(self, provider_id: str, state: dict[str, Any]) -> None:
         """Persist circuit-breaker state for a provider."""
+
+    @abstractmethod
+    def try_acquire_circuit_probe(
+        self, provider_id: str, cooldown_seconds: float = 30.0
+    ) -> tuple[bool, str]:
+        """Atomically check circuit state and acquire exclusive half-open probe if cooldown elapsed."""
+
+    @abstractmethod
+    def record_circuit_outcome(
+        self,
+        provider_id: str,
+        *,
+        success: bool,
+        failure_threshold: int = 3,
+        cooldown_seconds: float = 30.0,
+    ) -> dict[str, Any]:
+        """Atomically record provider outcome, transition circuit state, and clear probe flag."""
+
+    @abstractmethod
+    def acquire_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        ttl_seconds: int = 60,
+    ) -> dict[str, Any]:
+        """Atomically acquire or join a cross-replica single-flight lock for a request fingerprint."""
+
+    @abstractmethod
+    def complete_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        status: str,
+        decision_id: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """Mark a cross-replica single-flight lock as completed or failed."""

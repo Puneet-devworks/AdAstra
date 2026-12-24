@@ -163,7 +163,7 @@ def observe_media_file(
         est_tok, est_cost = compute_conservative_reservation(
             model_name, len(MEDIA_INSPECTION_PROMPT), [len(data)], max_output_tokens=MEDIA_MAX_OUTPUT_TOKENS, thinking_budget=MEDIA_THINKING_BUDGET
         )
-        res = governor.reserve(est_tokens=est_tok, est_cost_usd=est_cost) if governor else None
+        res = governor.reserve(est_tokens=est_tok, est_cost_usd=est_cost, model=model_name) if governor else None
         attempt_id = (
             ledger.record_start(
                 case_id=case_id,

@@ -12,6 +12,7 @@ from typing import Any
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.adapters.base import StorageAdapter
@@ -34,6 +35,7 @@ from backend.adapters.pg_models import (
     GuardrailRow,
     ImportHistoryRow,
     ImportedRequestRow,
+    InflightRequestRow,
     OutcomeReportRow,
     SecondaryReportRow,
     UserRow,
@@ -1398,7 +1400,7 @@ class PostgresStorageAdapter(StorageAdapter):
                 res_calls += 1
                 res_tokens += int(r.est_tokens)
                 res_cost += float(r.est_cost_usd)
-            elif r.status in ("settled", "failed_unknown"):
+            elif r.status in ("settled", "failed_unknown", "unknown_liability"):
                 used_calls += 1
                 used_tokens += int(r.actual_tokens if r.actual_tokens is not None else r.est_tokens)
                 if r.actual_cost_usd is not None:
@@ -1438,10 +1440,16 @@ class PostgresStorageAdapter(StorageAdapter):
         global_max_calls: int = 25,
         global_max_tokens: int = 120000,
         global_max_cost_usd: float = 0.50,
+        global_max_concurrent: int = 8,
+        global_rate_limit_per_minute: int = 60,
     ) -> dict[str, Any]:
         from backend.engine.governor import BudgetLimitReached
 
         with self._session_factory() as session:
+            # Transaction-scoped advisory lock serializes global concurrency/rate checks across workspaces
+            if session.bind and session.bind.dialect.name == "postgresql":
+                session.execute(text("SELECT pg_advisory_xact_lock(9421001)"))
+
             # Row-level lock on workspace quota row serializes concurrent reservations across replicas
             q_row = self._get_or_init_quota_pg(
                 session, workspace_id, global_max_calls, global_max_tokens, global_max_cost_usd, for_update=True
@@ -1454,6 +1462,23 @@ class PostgresStorageAdapter(StorageAdapter):
             if existing:
                 session.commit()
                 return self._res_to_dict(existing)
+
+            global_reserved = (
+                session.query(AIReservationRow)
+                .filter(AIReservationRow.status == "reserved")
+                .count()
+            )
+            if global_reserved >= global_max_concurrent:
+                raise BudgetLimitReached("Global max_concurrent_ai_requests reached.")
+
+            minute_cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=60)).isoformat()
+            global_recent = (
+                session.query(AIReservationRow)
+                .filter(AIReservationRow.created_at >= minute_cutoff)
+                .count()
+            )
+            if global_recent >= global_rate_limit_per_minute:
+                raise BudgetLimitReached("Global rate_limit_per_minute exceeded.")
 
             q_dict = self._quota_to_dict(q_row)
             summary = self._compute_usage_pg(session, workspace_id, q_dict)
@@ -1521,6 +1546,22 @@ class PostgresStorageAdapter(StorageAdapter):
             session.commit()
             return self._res_to_dict(row)
 
+    def reconcile_stale_reservations(self, max_age_seconds: int = 300) -> int:
+        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=max_age_seconds)).isoformat()
+        now = _utc_now()
+        with self._session_factory() as session:
+            rows = (
+                session.query(AIReservationRow)
+                .filter(AIReservationRow.status == "reserved", AIReservationRow.created_at < cutoff)
+                .with_for_update(skip_locked=True)
+                .all()
+            )
+            for row in rows:
+                row.status = "unknown_liability"
+                row.settled_at = now
+            session.commit()
+            return len(rows)
+
     def get_ai_usage_summary(
         self,
         workspace_id: str = DEMO_WORKSPACE_ID,
@@ -1544,6 +1585,7 @@ class PostgresStorageAdapter(StorageAdapter):
                     "failure_count": r.failure_count,
                     "last_failure_at": r.last_failure_at,
                     "opened_until": r.opened_until,
+                    "probe_in_flight": bool(r.probe_in_flight),
                     "updated_at": r.updated_at,
                 }
                 for r in rows
@@ -1560,6 +1602,7 @@ class PostgresStorageAdapter(StorageAdapter):
                     failure_count=int(state.get("failure_count", 0)),
                     last_failure_at=state.get("last_failure_at"),
                     opened_until=state.get("opened_until"),
+                    probe_in_flight=bool(state.get("probe_in_flight", False)),
                     updated_at=now,
                 )
                 session.add(row)
@@ -1568,5 +1611,249 @@ class PostgresStorageAdapter(StorageAdapter):
                 row.failure_count = int(state.get("failure_count", 0))
                 row.last_failure_at = state.get("last_failure_at")
                 row.opened_until = state.get("opened_until")
+                row.probe_in_flight = bool(state.get("probe_in_flight", False))
                 row.updated_at = now
             session.commit()
+
+    def try_acquire_circuit_probe(
+        self, provider_id: str, cooldown_seconds: float = 30.0
+    ) -> tuple[bool, str]:
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._session_factory() as session:
+            row = (
+                session.query(AIProviderHealthRow)
+                .filter(AIProviderHealthRow.provider_id == provider_id)
+                .with_for_update()
+                .first()
+            )
+            if row is None:
+                try:
+                    row = AIProviderHealthRow(
+                        provider_id=provider_id,
+                        state="closed",
+                        failure_count=0,
+                        last_failure_at=None,
+                        opened_until=None,
+                        probe_in_flight=False,
+                        updated_at=now_iso,
+                    )
+                    session.add(row)
+                    session.commit()
+                    return True, "closed"
+                except IntegrityError:
+                    session.rollback()
+                    row = (
+                        session.query(AIProviderHealthRow)
+                        .filter(AIProviderHealthRow.provider_id == provider_id)
+                        .with_for_update()
+                        .first()
+                    )
+                    if row is None:
+                        return False, "open"
+
+            if row.state == "closed":
+                session.commit()
+                return True, "closed"
+
+            if row.state == "open":
+                if row.opened_until:
+                    try:
+                        if now_dt < dt.datetime.fromisoformat(row.opened_until):
+                            session.commit()
+                            return False, "open"
+                    except ValueError:
+                        pass
+                row.state = "half_open"
+                row.probe_in_flight = True
+                row.updated_at = now_iso
+                session.commit()
+                return True, "half_open"
+
+            # half_open
+            if not row.probe_in_flight:
+                row.probe_in_flight = True
+                row.updated_at = now_iso
+                session.commit()
+                return True, "half_open"
+            session.commit()
+            return False, "half_open"
+
+    def record_circuit_outcome(
+        self,
+        provider_id: str,
+        *,
+        success: bool,
+        failure_threshold: int = 3,
+        cooldown_seconds: float = 30.0,
+    ) -> dict[str, Any]:
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._session_factory() as session:
+            row = (
+                session.query(AIProviderHealthRow)
+                .filter(AIProviderHealthRow.provider_id == provider_id)
+                .with_for_update()
+                .first()
+            )
+            if row is None:
+                row = AIProviderHealthRow(
+                    provider_id=provider_id,
+                    state="closed",
+                    failure_count=0,
+                    last_failure_at=None,
+                    opened_until=None,
+                    probe_in_flight=False,
+                    updated_at=now_iso,
+                )
+                session.add(row)
+
+            if success:
+                row.state = "closed"
+                row.failure_count = 0
+                row.last_failure_at = None
+                row.opened_until = None
+                row.probe_in_flight = False
+                row.updated_at = now_iso
+            else:
+                fails = int(row.failure_count or 0) + 1
+                opened = fails >= failure_threshold
+                row.state = "open" if opened else "closed"
+                row.failure_count = fails
+                row.last_failure_at = now_iso
+                row.opened_until = (now_dt + dt.timedelta(seconds=cooldown_seconds)).isoformat() if opened else None
+                row.probe_in_flight = False
+                row.updated_at = now_iso
+
+            session.commit()
+            return {
+                "provider_id": row.provider_id,
+                "state": row.state,
+                "failure_count": row.failure_count,
+                "last_failure_at": row.last_failure_at,
+                "opened_until": row.opened_until,
+                "probe_in_flight": bool(row.probe_in_flight),
+                "updated_at": row.updated_at,
+            }
+
+    def acquire_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        ttl_seconds: int = 60,
+    ) -> dict[str, Any]:
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        now_iso = now_dt.isoformat()
+        exp_iso = (now_dt + dt.timedelta(seconds=ttl_seconds)).isoformat()
+        for attempt in range(2):
+            with self._session_factory() as session:
+                row = (
+                    session.query(InflightRequestRow)
+                    .filter(
+                        InflightRequestRow.workspace_id == workspace_id,
+                        InflightRequestRow.request_fingerprint == fingerprint,
+                    )
+                    .with_for_update()
+                    .first()
+                )
+                if row is not None:
+                    expired = False
+                    try:
+                        expired = now_dt >= dt.datetime.fromisoformat(row.expires_at)
+                    except ValueError:
+                        expired = True
+                    if row.status == "running" and not expired and row.owner_id != owner_id:
+                        out = {
+                            "acquired": False,
+                            "role": "follower",
+                            "workspace_id": row.workspace_id,
+                            "request_fingerprint": row.request_fingerprint,
+                            "owner_id": row.owner_id,
+                            "status": row.status,
+                            "decision_id": row.decision_id,
+                            "error_message": row.error_message,
+                            "expires_at": row.expires_at,
+                        }
+                        session.commit()
+                        return out
+                    row.owner_id = owner_id
+                    row.status = "running"
+                    row.decision_id = None
+                    row.error_message = None
+                    row.created_at = now_iso
+                    row.expires_at = exp_iso
+                    row.updated_at = now_iso
+                    session.commit()
+                    return {
+                        "acquired": True,
+                        "role": "leader",
+                        "workspace_id": workspace_id,
+                        "request_fingerprint": fingerprint,
+                        "owner_id": owner_id,
+                        "status": "running",
+                        "decision_id": None,
+                        "error_message": None,
+                        "expires_at": exp_iso,
+                    }
+
+                try:
+                    new_row = InflightRequestRow(
+                        workspace_id=workspace_id,
+                        request_fingerprint=fingerprint,
+                        owner_id=owner_id,
+                        status="running",
+                        decision_id=None,
+                        error_message=None,
+                        created_at=now_iso,
+                        expires_at=exp_iso,
+                        updated_at=now_iso,
+                    )
+                    session.add(new_row)
+                    session.commit()
+                    return {
+                        "acquired": True,
+                        "role": "leader",
+                        "workspace_id": workspace_id,
+                        "request_fingerprint": fingerprint,
+                        "owner_id": owner_id,
+                        "status": "running",
+                        "decision_id": None,
+                        "error_message": None,
+                        "expires_at": exp_iso,
+                    }
+                except IntegrityError:
+                    session.rollback()
+                    if attempt == 1:
+                        raise
+        raise RuntimeError("Failed to acquire inflight lock")
+
+    def complete_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        status: str,
+        decision_id: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        now_iso = _utc_now()
+        with self._session_factory() as session:
+            row = (
+                session.query(InflightRequestRow)
+                .filter(
+                    InflightRequestRow.workspace_id == workspace_id,
+                    InflightRequestRow.request_fingerprint == fingerprint,
+                    InflightRequestRow.owner_id == owner_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if row is not None:
+                row.status = status
+                row.decision_id = decision_id
+                row.error_message = error_message
+                row.updated_at = now_iso
+                session.commit()

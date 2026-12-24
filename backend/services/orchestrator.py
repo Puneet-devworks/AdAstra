@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import threading
+import time
 import uuid
 from typing import Any
 
@@ -150,7 +151,69 @@ class OptimizationOrchestrator:
                 return cached, True
             raise RuntimeError("Concurrent optimization finished without producing a decision.")
 
+        owner_id = f"worker_{uuid.uuid4().hex[:12]}"
+        durable_leader = False
         try:
+            lock_res = self._adapter.acquire_inflight_lock(
+                workspace_id=workspace_id,
+                fingerprint=fp,
+                owner_id=owner_id,
+                ttl_seconds=60,
+            )
+            if lock_res.get("acquired"):
+                cached_now = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
+                if cached_now is not None and cached_now.validation_passed:
+                    self._adapter.complete_inflight_lock(
+                        workspace_id=workspace_id,
+                        fingerprint=fp,
+                        owner_id=owner_id,
+                        status="completed",
+                        decision_id=cached_now.decision_id,
+                    )
+                    flight["decision"] = cached_now
+                    return cached_now, True
+                durable_leader = True
+            else:
+                # Another replica holds the durable lock; wait for it to complete or expire.
+                deadline = time.monotonic() + 60.0
+                while time.monotonic() < deadline:
+                    cached = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
+                    if cached is not None and cached.validation_passed:
+                        flight["decision"] = cached
+                        return cached, True
+                    time.sleep(0.05)
+                    recheck = self._adapter.acquire_inflight_lock(
+                        workspace_id=workspace_id,
+                        fingerprint=fp,
+                        owner_id=owner_id,
+                        ttl_seconds=60,
+                    )
+                    if recheck.get("acquired"):
+                        cached_after = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
+                        if cached_after is not None and cached_after.validation_passed:
+                            self._adapter.complete_inflight_lock(
+                                workspace_id=workspace_id,
+                                fingerprint=fp,
+                                owner_id=owner_id,
+                                status="completed",
+                                decision_id=cached_after.decision_id,
+                            )
+                            flight["decision"] = cached_after
+                            return cached_after, True
+                        if recheck.get("status") == "failed" and recheck.get("error_message"):
+                            self._adapter.complete_inflight_lock(
+                                workspace_id=workspace_id,
+                                fingerprint=fp,
+                                owner_id=owner_id,
+                                status="failed",
+                                error_message=str(recheck.get("error_message")),
+                            )
+                            raise RuntimeError(str(recheck.get("error_message")))
+                        durable_leader = True
+                        break
+                if not durable_leader:
+                    raise TimeoutError("Timed out waiting for remote replica optimization request.")
+
             ctx = self._adapter.build_case_context(req_dict, workspace_id=workspace_id)
             guardrails = self._adapter.list_guardrails(workspace_id=workspace_id)
             if use_live:
@@ -227,9 +290,25 @@ class OptimizationOrchestrator:
                 for entry in ai_usage.get("ledger_entries", []):
                     self._adapter.append_ai_usage(entry, workspace_id=workspace_id)
 
+            if durable_leader:
+                self._adapter.complete_inflight_lock(
+                    workspace_id=workspace_id,
+                    fingerprint=fp,
+                    owner_id=owner_id,
+                    status="completed",
+                    decision_id=decision.decision_id,
+                )
             flight["decision"] = decision
             return decision, False
         except Exception as exc:
+            if durable_leader:
+                self._adapter.complete_inflight_lock(
+                    workspace_id=workspace_id,
+                    fingerprint=fp,
+                    owner_id=owner_id,
+                    status="failed",
+                    error_message=str(exc)[:500],
+                )
             flight["error"] = exc
             raise
         finally:

@@ -53,8 +53,11 @@ class LocalStorageAdapter(StorageAdapter):
         self._lock = threading.RLock()
         if self._db_path != ":memory:":
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
+        if self._db_path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=30000")
         self._init_schema()
 
         raw_demo = build_synthetic_dataset() if seed_demo else {
@@ -211,7 +214,20 @@ class LocalStorageAdapter(StorageAdapter):
                     failure_count INTEGER NOT NULL DEFAULT 0,
                     last_failure_at TEXT,
                     opened_until TEXT,
+                    probe_in_flight INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS inflight_requests (
+                    workspace_id TEXT NOT NULL,
+                    request_fingerprint TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    decision_id TEXT,
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (workspace_id, request_fingerprint)
                 );
                 """
             )
@@ -223,6 +239,9 @@ class LocalStorageAdapter(StorageAdapter):
             dec_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(decisions)").fetchall()}
             if "validation_passed" not in dec_cols:
                 self._conn.execute("ALTER TABLE decisions ADD COLUMN validation_passed INTEGER NOT NULL DEFAULT 1")
+            ph_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(ai_provider_health)").fetchall()}
+            if "probe_in_flight" not in ph_cols:
+                self._conn.execute("ALTER TABLE ai_provider_health ADD COLUMN probe_in_flight INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
 
     def _seed_guardrails_for_ws_locked(self, workspace_id: str) -> None:
@@ -1034,7 +1053,7 @@ class LocalStorageAdapter(StorageAdapter):
                 res_calls += 1
                 res_tokens += int(d["est_tokens"])
                 res_cost += float(d["est_cost_usd"])
-            elif st in ("settled", "failed_unknown"):
+            elif st in ("settled", "failed_unknown", "unknown_liability"):
                 used_calls += 1
                 used_tokens += int(d["actual_tokens"] if d["actual_tokens"] is not None else d["est_tokens"])
                 if d["actual_cost_usd"] is not None:
@@ -1074,7 +1093,10 @@ class LocalStorageAdapter(StorageAdapter):
         global_max_calls: int = 25,
         global_max_tokens: int = 120000,
         global_max_cost_usd: float = 0.50,
+        global_max_concurrent: int = 8,
+        global_rate_limit_per_minute: int = 60,
     ) -> dict[str, Any]:
+        from datetime import datetime, timedelta, timezone
         from backend.engine.governor import BudgetLimitReached
 
         with self._lock:
@@ -1084,6 +1106,25 @@ class LocalStorageAdapter(StorageAdapter):
             ).fetchone()
             if existing:
                 return dict(existing)
+
+            # Global concurrency & rate-limit enforcement across all workspaces
+            global_reserved = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM ai_reservations WHERE status = 'reserved'"
+                ).fetchone()["cnt"]
+            )
+            if global_reserved >= global_max_concurrent:
+                raise BudgetLimitReached("Global max_concurrent_ai_requests reached.")
+
+            minute_cutoff = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+            global_recent = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM ai_reservations WHERE created_at >= ?",
+                    (minute_cutoff,),
+                ).fetchone()["cnt"]
+            )
+            if global_recent >= global_rate_limit_per_minute:
+                raise BudgetLimitReached("Global rate_limit_per_minute exceeded.")
 
             q = self._get_or_init_quota_locked(workspace_id, global_max_calls, global_max_tokens, global_max_cost_usd)
             summary = self._compute_usage_locked(workspace_id, q)
@@ -1157,6 +1198,23 @@ class LocalStorageAdapter(StorageAdapter):
             d.update({"actual_tokens": actual_tokens, "actual_cost_usd": actual_cost_usd, "status": status, "settled_at": now})
             return d
 
+    def reconcile_stale_reservations(self, max_age_seconds: int = 300) -> int:
+        from datetime import datetime, timedelta, timezone
+
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)).isoformat()
+        now = _utc_now()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE ai_reservations
+                SET status = 'unknown_liability', settled_at = ?
+                WHERE status = 'reserved' AND created_at < ?
+                """,
+                (now, cutoff),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     def get_ai_usage_summary(
         self,
         workspace_id: str = DEMO_WORKSPACE_ID,
@@ -1172,15 +1230,20 @@ class LocalStorageAdapter(StorageAdapter):
     def list_provider_health(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM ai_provider_health").fetchall()
-        return {r["provider_id"]: dict(r) for r in rows}
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            d = dict(r)
+            d["probe_in_flight"] = bool(d.get("probe_in_flight", 0))
+            out[r["provider_id"]] = d
+        return out
 
     def save_provider_health(self, provider_id: str, state: dict[str, Any]) -> None:
         with self._lock:
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO ai_provider_health
-                (provider_id, state, failure_count, last_failure_at, opened_until, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                (provider_id, state, failure_count, last_failure_at, opened_until, probe_in_flight, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     provider_id,
@@ -1188,8 +1251,232 @@ class LocalStorageAdapter(StorageAdapter):
                     int(state.get("failure_count", 0)),
                     state.get("last_failure_at"),
                     state.get("opened_until"),
+                    1 if state.get("probe_in_flight") else 0,
                     str(state.get("updated_at") or _utc_now()),
                 ),
+            )
+            self._conn.commit()
+
+    def try_acquire_circuit_probe(
+        self, provider_id: str, cooldown_seconds: float = 30.0
+    ) -> tuple[bool, str]:
+        from datetime import datetime, timezone
+
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ai_provider_health WHERE provider_id = ?", (provider_id,)
+            ).fetchone()
+            if not row:
+                self._conn.execute(
+                    """
+                    INSERT INTO ai_provider_health
+                    (provider_id, state, failure_count, last_failure_at, opened_until, probe_in_flight, updated_at)
+                    VALUES (?, 'closed', 0, NULL, NULL, 0, ?)
+                    """,
+                    (provider_id, now_iso),
+                )
+                self._conn.commit()
+                return True, "closed"
+
+            st = str(row["state"])
+            if st == "closed":
+                return True, "closed"
+
+            opened_until_str = row["opened_until"]
+            if st == "open":
+                if opened_until_str:
+                    try:
+                        if now_dt < datetime.fromisoformat(opened_until_str):
+                            return False, "open"
+                    except ValueError:
+                        pass
+                # Cooldown elapsed -> atomically claim half-open probe
+                self._conn.execute(
+                    """
+                    UPDATE ai_provider_health
+                    SET state = 'half_open', probe_in_flight = 1, updated_at = ?
+                    WHERE provider_id = ?
+                    """,
+                    (now_iso, provider_id),
+                )
+                self._conn.commit()
+                return True, "half_open"
+
+            # half_open
+            if not row["probe_in_flight"]:
+                self._conn.execute(
+                    "UPDATE ai_provider_health SET probe_in_flight = 1, updated_at = ? WHERE provider_id = ?",
+                    (now_iso, provider_id),
+                )
+                self._conn.commit()
+                return True, "half_open"
+            return False, "half_open"
+
+    def record_circuit_outcome(
+        self,
+        provider_id: str,
+        *,
+        success: bool,
+        failure_threshold: int = 3,
+        cooldown_seconds: float = 30.0,
+    ) -> dict[str, Any]:
+        from datetime import datetime, timedelta, timezone
+
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ai_provider_health WHERE provider_id = ?", (provider_id,)
+            ).fetchone()
+            cur = dict(row) if row else {
+                "provider_id": provider_id,
+                "state": "closed",
+                "failure_count": 0,
+                "last_failure_at": None,
+                "opened_until": None,
+                "probe_in_flight": 0,
+                "updated_at": now_iso,
+            }
+            if success:
+                nxt = {
+                    "provider_id": provider_id,
+                    "state": "closed",
+                    "failure_count": 0,
+                    "last_failure_at": None,
+                    "opened_until": None,
+                    "probe_in_flight": False,
+                    "updated_at": now_iso,
+                }
+            else:
+                fails = int(cur.get("failure_count", 0)) + 1
+                opened = fails >= failure_threshold
+                opened_until = (now_dt + timedelta(seconds=cooldown_seconds)).isoformat() if opened else None
+                nxt = {
+                    "provider_id": provider_id,
+                    "state": "open" if opened else "closed",
+                    "failure_count": fails,
+                    "last_failure_at": now_iso,
+                    "opened_until": opened_until,
+                    "probe_in_flight": False,
+                    "updated_at": now_iso,
+                }
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO ai_provider_health
+                (provider_id, state, failure_count, last_failure_at, opened_until, probe_in_flight, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    provider_id,
+                    nxt["state"],
+                    nxt["failure_count"],
+                    nxt["last_failure_at"],
+                    nxt["opened_until"],
+                    0,
+                    now_iso,
+                ),
+            )
+            self._conn.commit()
+            return nxt
+
+    def acquire_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        ttl_seconds: int = 60,
+    ) -> dict[str, Any]:
+        from datetime import datetime, timedelta, timezone
+
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        exp_iso = (now_dt + timedelta(seconds=ttl_seconds)).isoformat()
+        with self._lock:
+            for attempt in range(2):
+                row = self._conn.execute(
+                    "SELECT * FROM inflight_requests WHERE workspace_id = ? AND request_fingerprint = ?",
+                    (workspace_id, fingerprint),
+                ).fetchone()
+                if row:
+                    d = dict(row)
+                    expired = False
+                    try:
+                        expired = now_dt >= datetime.fromisoformat(d["expires_at"])
+                    except ValueError:
+                        expired = True
+                    if d["status"] == "running" and not expired and d["owner_id"] != owner_id:
+                        return {"acquired": False, "role": "follower", **d}
+                    # Expired, completed, failed, or re-entrant owner -> take over
+                    self._conn.execute(
+                        """
+                        UPDATE inflight_requests
+                        SET owner_id = ?, status = 'running', decision_id = NULL, error_message = NULL,
+                            created_at = ?, expires_at = ?, updated_at = ?
+                        WHERE workspace_id = ? AND request_fingerprint = ?
+                        """,
+                        (owner_id, now_iso, exp_iso, now_iso, workspace_id, fingerprint),
+                    )
+                    self._conn.commit()
+                    return {
+                        "acquired": True,
+                        "role": "leader",
+                        "workspace_id": workspace_id,
+                        "request_fingerprint": fingerprint,
+                        "owner_id": owner_id,
+                        "status": "running",
+                        "decision_id": None,
+                        "error_message": None,
+                        "expires_at": exp_iso,
+                    }
+                try:
+                    self._conn.execute(
+                        """
+                        INSERT INTO inflight_requests
+                        (workspace_id, request_fingerprint, owner_id, status, decision_id, error_message, created_at, expires_at, updated_at)
+                        VALUES (?, ?, ?, 'running', NULL, NULL, ?, ?, ?)
+                        """,
+                        (workspace_id, fingerprint, owner_id, now_iso, exp_iso, now_iso),
+                    )
+                    self._conn.commit()
+                    return {
+                        "acquired": True,
+                        "role": "leader",
+                        "workspace_id": workspace_id,
+                        "request_fingerprint": fingerprint,
+                        "owner_id": owner_id,
+                        "status": "running",
+                        "decision_id": None,
+                        "error_message": None,
+                        "expires_at": exp_iso,
+                    }
+                except sqlite3.IntegrityError:
+                    self._conn.rollback()
+                    if attempt == 1:
+                        raise
+            raise RuntimeError("Failed to acquire inflight lock")
+
+    def complete_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        status: str,
+        decision_id: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        now_iso = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE inflight_requests
+                SET status = ?, decision_id = ?, error_message = ?, updated_at = ?
+                WHERE workspace_id = ? AND request_fingerprint = ? AND owner_id = ?
+                """,
+                (status, decision_id, error_message, now_iso, workspace_id, fingerprint, owner_id),
             )
             self._conn.commit()
 

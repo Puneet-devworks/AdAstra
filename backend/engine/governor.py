@@ -231,7 +231,9 @@ class UsageGovernor:
         r_cost = sum(r.est_cost_usd for r in self._active_reservations.values())
         return r_calls, r_tok, r_cost
 
-    def reserve(self, est_tokens: int = 12000, est_cost_usd: float = 0.01) -> Reservation:
+    def reserve(
+        self, est_tokens: int = 12000, est_cost_usd: float = 0.01, *, model: str | None = None
+    ) -> Reservation:
         """Reserve conservative estimated usage before scheduling an API call."""
         with self._lock:
             if self.stop_event.is_set():
