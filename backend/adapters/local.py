@@ -224,6 +224,7 @@ class LocalStorageAdapter(StorageAdapter):
                     status TEXT NOT NULL,
                     decision_id TEXT,
                     error_message TEXT,
+                    fence_token INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -242,6 +243,9 @@ class LocalStorageAdapter(StorageAdapter):
             ph_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(ai_provider_health)").fetchall()}
             if "probe_in_flight" not in ph_cols:
                 self._conn.execute("ALTER TABLE ai_provider_health ADD COLUMN probe_in_flight INTEGER NOT NULL DEFAULT 0")
+            inf_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(inflight_requests)").fetchall()}
+            if "fence_token" not in inf_cols:
+                self._conn.execute("ALTER TABLE inflight_requests ADD COLUMN fence_token INTEGER NOT NULL DEFAULT 1")
             self._conn.commit()
 
     def _seed_guardrails_for_ws_locked(self, workspace_id: str) -> None:
@@ -1409,15 +1413,16 @@ class LocalStorageAdapter(StorageAdapter):
                         expired = True
                     if d["status"] == "running" and not expired and d["owner_id"] != owner_id:
                         return {"acquired": False, "role": "follower", **d}
-                    # Expired, completed, failed, or re-entrant owner -> take over
+                    # Expired, completed, failed, or re-entrant owner -> atomically increment fence_token
+                    new_fence = int(d.get("fence_token") or 0) + 1
                     self._conn.execute(
                         """
                         UPDATE inflight_requests
                         SET owner_id = ?, status = 'running', decision_id = NULL, error_message = NULL,
-                            created_at = ?, expires_at = ?, updated_at = ?
+                            fence_token = ?, created_at = ?, expires_at = ?, updated_at = ?
                         WHERE workspace_id = ? AND request_fingerprint = ?
                         """,
-                        (owner_id, now_iso, exp_iso, now_iso, workspace_id, fingerprint),
+                        (owner_id, new_fence, now_iso, exp_iso, now_iso, workspace_id, fingerprint),
                     )
                     self._conn.commit()
                     return {
@@ -1427,6 +1432,7 @@ class LocalStorageAdapter(StorageAdapter):
                         "request_fingerprint": fingerprint,
                         "owner_id": owner_id,
                         "status": "running",
+                        "fence_token": new_fence,
                         "decision_id": None,
                         "error_message": None,
                         "expires_at": exp_iso,
@@ -1435,8 +1441,8 @@ class LocalStorageAdapter(StorageAdapter):
                     self._conn.execute(
                         """
                         INSERT INTO inflight_requests
-                        (workspace_id, request_fingerprint, owner_id, status, decision_id, error_message, created_at, expires_at, updated_at)
-                        VALUES (?, ?, ?, 'running', NULL, NULL, ?, ?, ?)
+                        (workspace_id, request_fingerprint, owner_id, status, decision_id, error_message, fence_token, created_at, expires_at, updated_at)
+                        VALUES (?, ?, ?, 'running', NULL, NULL, 1, ?, ?, ?)
                         """,
                         (workspace_id, fingerprint, owner_id, now_iso, exp_iso, now_iso),
                     )
@@ -1448,6 +1454,7 @@ class LocalStorageAdapter(StorageAdapter):
                         "request_fingerprint": fingerprint,
                         "owner_id": owner_id,
                         "status": "running",
+                        "fence_token": 1,
                         "decision_id": None,
                         "error_message": None,
                         "expires_at": exp_iso,
@@ -1458,6 +1465,33 @@ class LocalStorageAdapter(StorageAdapter):
                         raise
             raise RuntimeError("Failed to acquire inflight lock")
 
+    def renew_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        fence_token: int,
+        ttl_seconds: int = 60,
+    ) -> bool:
+        from datetime import datetime, timedelta, timezone
+
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        exp_iso = (now_dt + timedelta(seconds=ttl_seconds)).isoformat()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE inflight_requests
+                SET expires_at = ?, updated_at = ?
+                WHERE workspace_id = ? AND request_fingerprint = ?
+                  AND owner_id = ? AND fence_token = ? AND status = 'running'
+                """,
+                (exp_iso, now_iso, workspace_id, fingerprint, owner_id, fence_token),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0) == 1
+
     def complete_inflight_lock(
         self,
         *,
@@ -1465,20 +1499,33 @@ class LocalStorageAdapter(StorageAdapter):
         fingerprint: str,
         owner_id: str,
         status: str,
+        fence_token: int | None = None,
         decision_id: str | None = None,
         error_message: str | None = None,
-    ) -> None:
+    ) -> bool:
         now_iso = _utc_now()
         with self._lock:
-            self._conn.execute(
-                """
-                UPDATE inflight_requests
-                SET status = ?, decision_id = ?, error_message = ?, updated_at = ?
-                WHERE workspace_id = ? AND request_fingerprint = ? AND owner_id = ?
-                """,
-                (status, decision_id, error_message, now_iso, workspace_id, fingerprint, owner_id),
-            )
+            if fence_token is not None:
+                cur = self._conn.execute(
+                    """
+                    UPDATE inflight_requests
+                    SET status = ?, decision_id = ?, error_message = ?, updated_at = ?
+                    WHERE workspace_id = ? AND request_fingerprint = ?
+                      AND owner_id = ? AND fence_token = ?
+                    """,
+                    (status, decision_id, error_message, now_iso, workspace_id, fingerprint, owner_id, fence_token),
+                )
+            else:
+                cur = self._conn.execute(
+                    """
+                    UPDATE inflight_requests
+                    SET status = ?, decision_id = ?, error_message = ?, updated_at = ?
+                    WHERE workspace_id = ? AND request_fingerprint = ? AND owner_id = ?
+                    """,
+                    (status, decision_id, error_message, now_iso, workspace_id, fingerprint, owner_id),
+                )
             self._conn.commit()
+            return int(cur.rowcount or 0) == 1
 
 
 _DEFAULT_ADAPTER: LocalStorageAdapter | None = None

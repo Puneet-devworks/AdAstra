@@ -153,6 +153,10 @@ class OptimizationOrchestrator:
 
         owner_id = f"worker_{uuid.uuid4().hex[:12]}"
         durable_leader = False
+        fence_token: int | None = None
+        stop_heartbeat = threading.Event()
+        cancel_event = threading.Event()
+        heartbeat_thread: threading.Thread | None = None
         try:
             lock_res = self._adapter.acquire_inflight_lock(
                 workspace_id=workspace_id,
@@ -161,12 +165,14 @@ class OptimizationOrchestrator:
                 ttl_seconds=60,
             )
             if lock_res.get("acquired"):
+                fence_token = int(lock_res.get("fence_token", 1))
                 cached_now = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
                 if cached_now is not None and cached_now.validation_passed:
                     self._adapter.complete_inflight_lock(
                         workspace_id=workspace_id,
                         fingerprint=fp,
                         owner_id=owner_id,
+                        fence_token=fence_token,
                         status="completed",
                         decision_id=cached_now.decision_id,
                     )
@@ -189,12 +195,14 @@ class OptimizationOrchestrator:
                         ttl_seconds=60,
                     )
                     if recheck.get("acquired"):
+                        fence_token = int(recheck.get("fence_token", 1))
                         cached_after = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
                         if cached_after is not None and cached_after.validation_passed:
                             self._adapter.complete_inflight_lock(
                                 workspace_id=workspace_id,
                                 fingerprint=fp,
                                 owner_id=owner_id,
+                                fence_token=fence_token,
                                 status="completed",
                                 decision_id=cached_after.decision_id,
                             )
@@ -205,6 +213,7 @@ class OptimizationOrchestrator:
                                 workspace_id=workspace_id,
                                 fingerprint=fp,
                                 owner_id=owner_id,
+                                fence_token=fence_token,
                                 status="failed",
                                 error_message=str(recheck.get("error_message")),
                             )
@@ -213,6 +222,23 @@ class OptimizationOrchestrator:
                         break
                 if not durable_leader:
                     raise TimeoutError("Timed out waiting for remote replica optimization request.")
+
+            if durable_leader and fence_token is not None:
+                def _lease_heartbeat() -> None:
+                    while not stop_heartbeat.wait(20.0):
+                        ok = self._adapter.renew_inflight_lock(
+                            workspace_id=workspace_id,
+                            fingerprint=fp,
+                            owner_id=owner_id,
+                            fence_token=fence_token,
+                            ttl_seconds=60,
+                        )
+                        if not ok:
+                            cancel_event.set()
+                            return
+
+                heartbeat_thread = threading.Thread(target=_lease_heartbeat, daemon=True)
+                heartbeat_thread.start()
 
             ctx = self._adapter.build_case_context(req_dict, workspace_id=workspace_id)
             guardrails = self._adapter.list_guardrails(workspace_id=workspace_id)
@@ -226,6 +252,7 @@ class OptimizationOrchestrator:
                     fallback_provider=fb_prov,
                     request=req_dict,
                     ctx=ctx,
+                    cancel_event=cancel_event,
                 )
             else:
                 result = provider.generate_plan(req_dict, ctx, guardrails=guardrails)
@@ -291,13 +318,20 @@ class OptimizationOrchestrator:
                     self._adapter.append_ai_usage(entry, workspace_id=workspace_id)
 
             if durable_leader:
-                self._adapter.complete_inflight_lock(
+                completed = self._adapter.complete_inflight_lock(
                     workspace_id=workspace_id,
                     fingerprint=fp,
                     owner_id=owner_id,
+                    fence_token=fence_token,
                     status="completed",
                     decision_id=decision.decision_id,
                 )
+                if not completed:
+                    # Fenced out by a newer lease holder; return newer decision if available
+                    cached_newer = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
+                    if cached_newer is not None and cached_newer.validation_passed:
+                        flight["decision"] = cached_newer
+                        return cached_newer, True
             flight["decision"] = decision
             return decision, False
         except Exception as exc:
@@ -306,12 +340,16 @@ class OptimizationOrchestrator:
                     workspace_id=workspace_id,
                     fingerprint=fp,
                     owner_id=owner_id,
+                    fence_token=fence_token,
                     status="failed",
                     error_message=str(exc)[:500],
                 )
             flight["error"] = exc
             raise
         finally:
+            stop_heartbeat.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=1.0)
             if is_leader:
                 with self._inflight_lock:
                     self._inflight_flights.pop(flight_key, None)

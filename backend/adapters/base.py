@@ -374,6 +374,18 @@ class StorageAdapter(ABC):
         """Atomically acquire or join a cross-replica single-flight lock for a request fingerprint."""
 
     @abstractmethod
+    def renew_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        fence_token: int,
+        ttl_seconds: int = 60,
+    ) -> bool:
+        """Renew an active single-flight lease only if owner_id and fence_token still match."""
+
+    @abstractmethod
     def complete_inflight_lock(
         self,
         *,
@@ -381,7 +393,8 @@ class StorageAdapter(ABC):
         fingerprint: str,
         owner_id: str,
         status: str,
+        fence_token: int | None = None,
         decision_id: str | None = None,
         error_message: str | None = None,
-    ) -> None:
-        """Mark a cross-replica single-flight lock as completed or failed."""
+    ) -> bool:
+        """Mark a cross-replica single-flight lock as completed or failed if fence matches."""

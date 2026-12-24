@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AdAstra – Platform Scaffold",
-  description: "AdAstra AI Marketing Intelligence & Campaign Optimization Platform",
+  title: "AdAstra – Marketing Intelligence & Optimization",
+  description: "AI Marketing Intelligence & Campaign Optimization Platform by Solutioneers",
 };
 
 export default function RootLayout({
@@ -12,8 +12,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body className="antialiased bg-white text-slate-900">{children}</body>
+    <html lang="en" suppressHydrationWarning>
+      <body className="antialiased min-h-screen">{children}</body>
     </html>
   );
 }

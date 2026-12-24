@@ -217,8 +217,105 @@ export class AdAstraApiClient {
     return this.request<ImportHistoryResponse>(`/api/v1/data-sources/imports?limit=${limit}`);
   }
 
+  getImportTemplate(): Promise<string> {
+    return this.requestText("/api/v1/data-sources/template");
+  }
+
+  importDataSourceCsv(payload: {
+    csv_text: string;
+    dataset_type: string;
+    dry_run?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("/api/v1/data-sources/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  private async requestText(path: string): Promise<string> {
+    const wsHeader: Record<string, string> = this.activeWorkspaceId
+      ? { "X-Workspace-Id": this.activeWorkspaceId }
+      : {};
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      credentials: "include",
+      headers: { ...wsHeader },
+    });
+    if (!res.ok) {
+      throw new ApiClientError(res.status, `Request failed with status ${res.status}`);
+    }
+    return res.text();
+  }
+
   listCampaigns(): Promise<{ campaigns: Campaign[]; total: number }> {
     return this.request<{ campaigns: Campaign[]; total: number }>("/api/v1/campaigns");
+  }
+
+  getCampaignScopes(campaignId: string): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>(
+      `/api/v1/campaigns/${campaignId}/scopes`
+    );
+  }
+
+  getCampaignAds(campaignId: string): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>(
+      `/api/v1/campaigns/${campaignId}/ads`
+    );
+  }
+
+  listCreatives(): Promise<{
+    observations: Array<Record<string, unknown>>;
+    total: number;
+  }> {
+    return this.request<{ observations: Array<Record<string, unknown>>; total: number }>(
+      "/api/v1/creatives"
+    );
+  }
+
+  listExperiments(): Promise<{
+    comparisons: Array<Record<string, unknown>>;
+    total: number;
+  }> {
+    return this.request<{ comparisons: Array<Record<string, unknown>>; total: number }>(
+      "/api/v1/experiments"
+    );
+  }
+
+  evaluateExperiment(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("/api/v1/experiments/evaluate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  listAudit(limit = 50): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(`/api/v1/audit?limit=${limit}`);
+  }
+
+  listWorkspaceMembers(workspaceId: string): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>(
+      `/api/v1/workspaces/${workspaceId}/members`
+    );
+  }
+
+  updateMemberRole(
+    workspaceId: string,
+    targetUserId: string,
+    role: WorkspaceRole
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/workspaces/${workspaceId}/members/${targetUserId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      }
+    );
+  }
+
+  updateAiQuotas(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("/api/v1/ai/quotas", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
   }
 
   runOptimization(payload: OptimizeRequest): Promise<OptimizeResponse> {

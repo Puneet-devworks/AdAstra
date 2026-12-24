@@ -1782,8 +1782,10 @@ class PostgresStorageAdapter(StorageAdapter):
                     row.status = "running"
                     row.decision_id = None
                     row.error_message = None
+                    row.fence_token = int(row.fence_token or 0) + 1
                     row.expires_at = exp_iso
                     row.updated_at = now_iso
+                    new_fence = int(row.fence_token)
                     session.commit()
                     return {
                         "acquired": True,
@@ -1792,6 +1794,7 @@ class PostgresStorageAdapter(StorageAdapter):
                         "request_fingerprint": fingerprint,
                         "owner_id": owner_id,
                         "status": "running",
+                        "fence_token": new_fence,
                         "decision_id": None,
                         "error_message": None,
                         "expires_at": exp_iso,
@@ -1805,6 +1808,7 @@ class PostgresStorageAdapter(StorageAdapter):
                         status="running",
                         decision_id=None,
                         error_message=None,
+                        fence_token=1,
                         expires_at=exp_iso,
                         updated_at=now_iso,
                     )
@@ -1817,6 +1821,7 @@ class PostgresStorageAdapter(StorageAdapter):
                         "request_fingerprint": fingerprint,
                         "owner_id": owner_id,
                         "status": "running",
+                        "fence_token": 1,
                         "decision_id": None,
                         "error_message": None,
                         "expires_at": exp_iso,
@@ -1827,17 +1832,18 @@ class PostgresStorageAdapter(StorageAdapter):
                         raise
         raise RuntimeError("Failed to acquire inflight lock")
 
-    def complete_inflight_lock(
+    def renew_inflight_lock(
         self,
         *,
         workspace_id: str,
         fingerprint: str,
         owner_id: str,
-        status: str,
-        decision_id: str | None = None,
-        error_message: str | None = None,
-    ) -> None:
-        now_iso = _utc_now()
+        fence_token: int,
+        ttl_seconds: int = 60,
+    ) -> bool:
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        now_iso = now_dt.isoformat()
+        exp_iso = (now_dt + dt.timedelta(seconds=ttl_seconds)).isoformat()
         with self._session_factory() as session:
             row = (
                 session.query(InflightRequestRow)
@@ -1845,13 +1851,47 @@ class PostgresStorageAdapter(StorageAdapter):
                     InflightRequestRow.workspace_id == workspace_id,
                     InflightRequestRow.request_fingerprint == fingerprint,
                     InflightRequestRow.owner_id == owner_id,
+                    InflightRequestRow.fence_token == fence_token,
+                    InflightRequestRow.status == "running",
                 )
                 .with_for_update()
                 .first()
             )
+            if row is None:
+                session.commit()
+                return False
+            row.expires_at = exp_iso
+            row.updated_at = now_iso
+            session.commit()
+            return True
+
+    def complete_inflight_lock(
+        self,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        status: str,
+        fence_token: int | None = None,
+        decision_id: str | None = None,
+        error_message: str | None = None,
+    ) -> bool:
+        now_iso = _utc_now()
+        with self._session_factory() as session:
+            q = session.query(InflightRequestRow).filter(
+                InflightRequestRow.workspace_id == workspace_id,
+                InflightRequestRow.request_fingerprint == fingerprint,
+                InflightRequestRow.owner_id == owner_id,
+            )
+            if fence_token is not None:
+                q = q.filter(InflightRequestRow.fence_token == fence_token)
+            row = q.with_for_update().first()
             if row is not None:
                 row.status = status
                 row.decision_id = decision_id
                 row.error_message = error_message
                 row.updated_at = now_iso
                 session.commit()
+                return True
+            session.commit()
+            return False

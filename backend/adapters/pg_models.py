@@ -436,5 +436,6 @@ class InflightRequestRow(Base):
     status = Column(String(32), nullable=False, default="running")
     decision_id = Column(String(64), nullable=True)
     error_message = Column(Text, nullable=True)
+    fence_token = Column(Integer, nullable=False, default=1)
     expires_at = Column(String(64), nullable=False)
     updated_at = Column(String(64), nullable=False)
