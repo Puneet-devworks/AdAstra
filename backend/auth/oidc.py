@@ -104,12 +104,13 @@ class OIDCClient:
         nonce: str,
         code_challenge: str,
         signup: bool = False,
+        redirect_uri: str | None = None,
     ) -> str:
         auth_ep = self.get_discovery()["authorization_endpoint"]
         params = {
             "response_type": "code",
             "client_id": self.client_id,
-            "redirect_uri": self.redirect_uri,
+            "redirect_uri": redirect_uri or self.redirect_uri,
             "scope": self.scopes,
             "state": state,
             "nonce": nonce,
@@ -121,20 +122,32 @@ class OIDCClient:
             params["screen_hint"] = "signup"
         return f"{auth_ep}?{urlencode(params)}"
 
-    def build_logout_url(self, id_token_hint: str | None = None) -> str:
+    def build_logout_url(
+        self,
+        id_token_hint: str | None = None,
+        *,
+        post_logout_redirect_uri: str | None = None,
+    ) -> str:
         doc = self.get_discovery()
+        target_logout = post_logout_redirect_uri or self.post_logout_redirect_uri
         end_ep = doc.get("end_session_endpoint")
         if not end_ep:
-            return self.post_logout_redirect_uri
+            return target_logout
         params = {
             "client_id": self.client_id,
-            "post_logout_redirect_uri": self.post_logout_redirect_uri,
+            "post_logout_redirect_uri": target_logout,
         }
         if id_token_hint:
             params["id_token_hint"] = id_token_hint
         return f"{end_ep}?{urlencode(params)}"
 
-    def exchange_code(self, *, code: str, code_verifier: str) -> dict[str, Any]:
+    def exchange_code(
+        self,
+        *,
+        code: str,
+        code_verifier: str,
+        redirect_uri: str | None = None,
+    ) -> dict[str, Any]:
         token_ep = self.get_discovery()["token_endpoint"]
         try:
             return self._post_form(
@@ -143,7 +156,7 @@ class OIDCClient:
                     "grant_type": "authorization_code",
                     "client_id": self.client_id,
                     "code": code,
-                    "redirect_uri": self.redirect_uri,
+                    "redirect_uri": redirect_uri or self.redirect_uri,
                     "code_verifier": code_verifier,
                 },
             )

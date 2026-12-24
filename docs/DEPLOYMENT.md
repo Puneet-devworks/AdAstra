@@ -27,11 +27,13 @@
 - **Client ID**: `adastra-web`
 - **Grant Type**: Authorization Code + PKCE (`S256`)
 - **Redirect URIs**:
+  - `https://adastra-5j1.pages.dev/auth/callback`
   - `https://adastra.solutioneers.in/auth/callback`
-  - `https://api.adastra.solutioneers.in/api/v1/auth/callback` (if server-side callback is used)
 - **Post-Logout Redirect URIs**:
+  - `https://adastra-5j1.pages.dev/login`
   - `https://adastra.solutioneers.in/login`
 - **Allowed Web Origins**:
+  - `https://adastra-5j1.pages.dev`
   - `https://adastra.solutioneers.in`
 
 ---
@@ -49,11 +51,12 @@
 | `ADASTRA_AUTH_ENABLED` | `true` | Yes | Cannot be `false` in production |
 | `ADASTRA_OIDC_ISSUER` | `https://auth.solutioneers.in` | Yes | JWKS & discovery base |
 | `ADASTRA_OIDC_CLIENT_ID` | `adastra-web` | Yes | Registered client ID |
-| `ADASTRA_OIDC_REDIRECT_URI` | `https://adastra.solutioneers.in/auth/callback` | Yes | Must match OIDC registration |
-| `ADASTRA_OIDC_POST_LOGOUT_REDIRECT_URI` | `https://adastra.solutioneers.in/login` | Yes | Must match OIDC registration |
+| `ADASTRA_OIDC_REDIRECT_URI` | `https://adastra.solutioneers.in/auth/callback` | Yes | Default callback URI |
+| `ADASTRA_OIDC_POST_LOGOUT_REDIRECT_URI` | `https://adastra.solutioneers.in/login` | Yes | Default post-logout URI |
+| `ADASTRA_OIDC_ALLOWED_ORIGINS` | `["https://adastra-5j1.pages.dev","https://adastra.solutioneers.in"]` | Yes | Allowlisted origins bound to each PKCE/session transaction |
 | `ADASTRA_SESSION_SECRET` | `<32+ char CSPRNG secret>` | Yes | Stored in secret manager |
-| `ADASTRA_SESSION_COOKIE_DOMAIN` | `.adastra.solutioneers.in` | Yes | Shares `adastra_session` & `adastra_csrf` across `adastra.solutioneers.in` and `api.adastra.solutioneers.in` |
-| `ADASTRA_CORS_ORIGINS` | `["https://adastra.solutioneers.in"]` | Yes | Strict allowlist |
+| `ADASTRA_SESSION_COOKIE_DOMAIN` | *(leave unset / empty)* | No | Host-only cookies work on both domains via the Pages `/api/*` proxy (no third-party cookies!) |
+| `ADASTRA_CORS_ORIGINS` | `["https://adastra-5j1.pages.dev","https://adastra.solutioneers.in"]` | Yes | Strict allowlist |
 | `ADASTRA_CORS_ALLOW_CREDENTIALS` | `true` | Yes | Required for HttpOnly session cookie |
 | `ADASTRA_AI_ENABLED` | `false` | Yes | Keep disabled by default |
 | `ADASTRA_AI_PROVIDER` | `gemini` | No | Active live adapter when enabled |
@@ -66,7 +69,8 @@
 | --- | --- |
 | `NODE_VERSION` | `22` |
 | `NEXT_OUTPUT` | `export` |
-| `NEXT_PUBLIC_API_BASE_URL` | `https://api.adastra.solutioneers.in` |
+| `NEXT_PUBLIC_API_BASE_URL` | `""` *(empty string — browser sends same-origin `/api/*` requests to the Pages Function proxy)* |
+| `ADASTRA_BACKEND_URL` | `https://api.adastra.solutioneers.in` *(server-side Pages Function env var only — never exposed to browser JS)* |
 
 ---
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import secrets
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -42,13 +43,43 @@ def _set_cookie(
     )
 
 
+def _allowed_origins(settings: Settings) -> set[str]:
+    source = settings.oidc_allowed_origins if settings.oidc_allowed_origins else settings.cors_origins
+    return {o.strip().rstrip("/") for o in source if o and o.strip() != "*"}
+
+
+def _resolve_request_origin(request: Request, settings: Settings) -> str | None:
+    """Resolve and strictly validate frontend Origin (or Referer origin) against the allowlist."""
+    raw = request.headers.get("origin")
+    if not raw:
+        ref = request.headers.get("referer")
+        if ref:
+            parsed = urlsplit(ref)
+            if parsed.scheme and parsed.netloc:
+                raw = f"{parsed.scheme}://{parsed.netloc}"
+    if not raw:
+        return None
+    norm = raw.strip().rstrip("/")
+    allowed = _allowed_origins(settings)
+    if norm not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unauthorized frontend origin.",
+        )
+    return norm
+
+
 @router.get("/login")
 def login(
+    request: Request,
     signup: bool = Query(default=False),
     settings: Settings = Depends(get_settings),
     oidc: OIDCClient = Depends(get_oidc_client),
 ) -> JSONResponse:
     """Initiate OIDC Authorization Code + PKCE login or signup flow."""
+    selected_origin = _resolve_request_origin(request, settings)
+    redirect_uri = f"{selected_origin}/auth/callback" if selected_origin else settings.oidc_redirect_uri
+
     state = secrets.token_urlsafe(24)
     nonce = secrets.token_urlsafe(24)
     verifier, challenge = oidc.generate_pkce_pair()
@@ -58,6 +89,7 @@ def login(
             nonce=nonce,
             code_challenge=challenge,
             signup=signup,
+            redirect_uri=redirect_uri,
         )
     except OIDCError as exc:
         raise HTTPException(
@@ -66,7 +98,16 @@ def login(
         ) from exc
 
     codec = SignedTokenCodec(settings.session_secret)
-    pkce_token = codec.encode({"state": state, "nonce": nonce, "verifier": verifier}, ttl_seconds=600)
+    pkce_token = codec.encode(
+        {
+            "state": state,
+            "nonce": nonce,
+            "verifier": verifier,
+            "origin": selected_origin,
+            "redirect_uri": redirect_uri,
+        },
+        ttl_seconds=600,
+    )
     resp = JSONResponse({"authorization_url": auth_url, "state": state})
     _set_cookie(resp, name=PKCE_COOKIE_NAME, value=pkce_token, max_age=600, settings=settings)
     return resp
@@ -74,11 +115,12 @@ def login(
 
 @router.get("/signup")
 def signup(
+    request: Request,
     settings: Settings = Depends(get_settings),
     oidc: OIDCClient = Depends(get_oidc_client),
 ) -> JSONResponse:
     """Initiate OIDC signup flow via centralized auth service."""
-    return login(signup=True, settings=settings, oidc=oidc)
+    return login(request=request, signup=True, settings=settings, oidc=oidc)
 
 
 @router.get(
@@ -104,8 +146,21 @@ def oidc_callback(
             detail="Invalid or expired OIDC PKCE state.",
         )
 
+    bound_origin = pkce_data.get("origin")
+    req_origin = _resolve_request_origin(request, settings)
+    if bound_origin and req_origin and req_origin != bound_origin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="OIDC callback origin does not match login transaction origin.",
+        )
+    bound_redirect_uri = str(pkce_data.get("redirect_uri") or settings.oidc_redirect_uri)
+
     try:
-        tokens = oidc.exchange_code(code=code, code_verifier=str(pkce_data["verifier"]))
+        tokens = oidc.exchange_code(
+            code=code,
+            code_verifier=str(pkce_data["verifier"]),
+            redirect_uri=bound_redirect_uri,
+        )
         raw_id_token = tokens.get("id_token")
         if not raw_id_token:
             raise OIDCError("Token response missing id_token.")
@@ -131,7 +186,10 @@ def oidc_callback(
         active_workspace_id=active_ws,
         expires_at=expires_at,
     )
-    session_cookie = codec.encode({"sid": sess["session_id"]}, ttl_seconds=settings.session_ttl_seconds)
+    session_cookie = codec.encode(
+        {"sid": sess["session_id"], "origin": bound_origin},
+        ttl_seconds=settings.session_ttl_seconds,
+    )
 
     me = AuthMeResponse(
         authenticated=True,
@@ -188,16 +246,25 @@ def logout(
     adapter: StorageAdapter = Depends(get_storage_adapter),
     oidc: OIDCClient = Depends(get_oidc_client),
 ) -> JSONResponse:
-    """Revoke local session, clear HttpOnly cookie, and return central OIDC logout URL."""
+    """Revoke local session, clear HttpOnly cookies, and return allowlisted OIDC logout URL."""
+    selected_origin = _resolve_request_origin(request, settings)
+    bound_origin: str | None = selected_origin
     raw_cookie = request.cookies.get(settings.session_cookie_name)
     if raw_cookie:
         payload = SignedTokenCodec(settings.session_secret).decode(raw_cookie)
         if payload and payload.get("sid"):
             adapter.revoke_session(str(payload["sid"]))
+        if payload and payload.get("origin") and not bound_origin:
+            candidate = str(payload["origin"]).rstrip("/")
+            if candidate in _allowed_origins(settings):
+                bound_origin = candidate
+    target_logout = (
+        f"{bound_origin}/login" if bound_origin else settings.oidc_post_logout_redirect_uri
+    )
     try:
-        logout_url = oidc.build_logout_url()
+        logout_url = oidc.build_logout_url(post_logout_redirect_uri=target_logout)
     except OIDCError:
-        logout_url = settings.oidc_post_logout_redirect_uri
+        logout_url = target_logout
     resp = JSONResponse({"logged_out": True, "logout_url": logout_url})
     resp.delete_cookie(settings.session_cookie_name, path="/", domain=settings.session_cookie_domain or None)
     resp.delete_cookie("adastra_csrf", path="/", domain=settings.session_cookie_domain or None)

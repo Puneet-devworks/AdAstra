@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     oidc_client_id: str = "adastra-web"
     oidc_redirect_uri: str = "http://localhost:3000/auth/callback"
     oidc_post_logout_redirect_uri: str = "http://localhost:3000/login"
+    oidc_allowed_origins: list[str] = Field(default_factory=list)
     oidc_scopes: str = "openid profile email"
     session_secret: str = "dev-insecure-session-secret-change-in-production"
     session_cookie_name: str = "adastra_session"
