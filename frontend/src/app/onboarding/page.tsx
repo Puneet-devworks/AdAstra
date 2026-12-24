@@ -29,9 +29,11 @@ export default function OnboardingPage() {
     <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
       <div className="card w-full max-w-md p-8">
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-lg font-bold text-white shadow-sm">
-            A
-          </div>
+          <img
+            src="/logo.png"
+            alt="AdAstra logo"
+            className="h-10 w-10 object-contain dark:brightness-0 dark:invert"
+          />
           <span className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
             AdAstra
           </span>

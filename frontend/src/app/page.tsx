@@ -61,9 +61,11 @@ export default function HomePage() {
       <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-sm font-bold text-white shadow-sm">
-              A
-            </div>
+            <img
+              src="/logo.png"
+              alt="AdAstra logo"
+              className="h-9 w-9 object-contain dark:brightness-0 dark:invert"
+            />
             <div className="leading-tight">
               <span className="block text-base font-semibold tracking-tight text-slate-900 dark:text-white">
                 AdAstra

@@ -189,9 +189,11 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
       <div>
         <div className="mb-5 flex items-center justify-between px-2">
           <Link href="/dashboard" className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white shadow-sm">
-              A
-            </div>
+            <img
+              src="/logo.png"
+              alt="AdAstra logo"
+              className="h-8 w-8 object-contain dark:brightness-0 dark:invert"
+            />
             <div>
               <span className="block text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
                 AdAstra
