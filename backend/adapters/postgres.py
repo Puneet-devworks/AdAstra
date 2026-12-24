@@ -1782,7 +1782,6 @@ class PostgresStorageAdapter(StorageAdapter):
                     row.status = "running"
                     row.decision_id = None
                     row.error_message = None
-                    row.created_at = now_iso
                     row.expires_at = exp_iso
                     row.updated_at = now_iso
                     session.commit()
@@ -1806,7 +1805,6 @@ class PostgresStorageAdapter(StorageAdapter):
                         status="running",
                         decision_id=None,
                         error_message=None,
-                        created_at=now_iso,
                         expires_at=exp_iso,
                         updated_at=now_iso,
                     )
