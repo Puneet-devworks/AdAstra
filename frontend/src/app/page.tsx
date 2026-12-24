@@ -90,7 +90,7 @@ export default function HomePage() {
       <main>
         {/* Hero */}
         <section className="mx-auto max-w-6xl px-4 pb-16 pt-16 text-center sm:px-6 sm:pt-24 lg:px-8">
-          <span className="inline-flex items-center rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:ring-indigo-800">
+          <span className="inline-flex items-center rounded-full bg-[#eef4f8] px-3 py-1 text-xs font-medium text-[#183e55] ring-1 ring-inset ring-[#c5d7e3] dark:bg-[#183e55]/40 dark:text-[#b7d3e4] dark:ring-[#245a7a]">
             AI Marketing Intelligence &amp; Campaign Optimization
           </span>
           <h1 className="mx-auto mt-6 max-w-3xl text-4xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-5xl">
@@ -127,7 +127,7 @@ export default function HomePage() {
             <div className="mt-12 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {CAPABILITIES.map((cap) => (
                 <div key={cap.title} className="card p-6">
-                  <div className="mb-3 h-2 w-10 rounded-full bg-indigo-600" />
+                  <div className="mb-3 h-2 w-10 rounded-full bg-[#183e55] dark:bg-[#7db3d1]" />
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                     {cap.title}
                   </h3>
@@ -154,7 +154,7 @@ export default function HomePage() {
           <div className="mt-12 grid grid-cols-1 gap-6 md:grid-cols-3">
             {WORKFLOW.map((item) => (
               <div key={item.step} className="card p-6">
-                <span className="font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                <span className="font-mono text-xs font-semibold text-[#183e55] dark:text-[#7db3d1]">
                   STEP {item.step}
                 </span>
                 <h3 className="mt-2 text-base font-semibold text-slate-900 dark:text-white">

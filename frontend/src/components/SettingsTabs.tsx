@@ -22,7 +22,7 @@ export function SettingsTabs() {
             href={t.href}
             className={`-mb-px border-b-2 px-4 py-2.5 text-sm font-medium transition ${
               active
-                ? "border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400"
+                ? "border-[#183e55] text-[#183e55] dark:border-[#7db3d1] dark:text-[#7db3d1]"
                 : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
             }`}
           >

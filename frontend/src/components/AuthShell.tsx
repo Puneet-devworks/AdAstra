@@ -140,7 +140,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
         <div className="flex flex-col items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#183e55] border-t-transparent dark:border-[#7db3d1]" />
           <span>Loading workspace...</span>
         </div>
       </div>
@@ -255,7 +255,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
                 onClick={() => setMobileOpen(false)}
                 className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition ${
                   active
-                    ? "bg-indigo-600 text-white shadow-sm"
+                    ? "bg-[#183e55] text-white shadow-sm dark:bg-[#245a7a]"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white"
                 }`}
               >
@@ -281,7 +281,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
                 onClick={() => setMobileOpen(false)}
                 className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition ${
                   active
-                    ? "bg-indigo-600 text-white shadow-sm"
+                    ? "bg-[#183e55] text-white shadow-sm dark:bg-[#245a7a]"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white"
                 }`}
               >
