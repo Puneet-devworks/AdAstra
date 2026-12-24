@@ -182,13 +182,17 @@ async function setupApiMocks(page: import("@playwright/test").Page, role: "Owner
   });
 }
 
+const LIVE_BACKEND = process.env.E2E_LIVE_BACKEND === "1";
+
 test("core customer journey and screenshots", async ({ page }, testInfo) => {
   const consoleErrors: string[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());
   });
 
-  await setupApiMocks(page, "Owner");
+  if (!LIVE_BACKEND) {
+    await setupApiMocks(page, "Owner");
+  }
   const routes = [
     "/login",
     "/onboarding",
@@ -211,10 +215,11 @@ test("core customer journey and screenshots", async ({ page }, testInfo) => {
     await page.screenshot({ path: `e2e/screenshots/${testInfo.project.name}_${slug}.png`, fullPage: true });
   }
 
-  // Run optimization flow
+  // Run optimization flow against real backend (in CI) or mock (local standalone)
   await page.goto("/optimizer");
+  await page.waitForLoadState("networkidle");
   await page.getByRole("button", { name: "Run Optimization" }).click();
-  await expect(page.getByText("dec_e2e_1")).toBeVisible();
+  await expect(page.getByText(/dec_/)).toBeVisible({ timeout: 15000 });
 
   // Architecture must not appear in primary navigation
   await expect(page.locator("nav[aria-label='Primary navigation']")).not.toContainText("Architecture");

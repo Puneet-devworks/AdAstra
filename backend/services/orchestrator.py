@@ -312,26 +312,28 @@ class OptimizationOrchestrator:
                 created_at=now_iso,
             )
 
-            self._adapter.save_decision(decision, workspace_id=workspace_id)
-            if ai_usage:
-                for entry in ai_usage.get("ledger_entries", []):
-                    self._adapter.append_ai_usage(entry, workspace_id=workspace_id)
-
-            if durable_leader:
-                completed = self._adapter.complete_inflight_lock(
+            if durable_leader and fence_token is not None:
+                saved = self._adapter.save_decision_fenced(
+                    decision,
                     workspace_id=workspace_id,
                     fingerprint=fp,
                     owner_id=owner_id,
                     fence_token=fence_token,
-                    status="completed",
-                    decision_id=decision.decision_id,
                 )
-                if not completed:
+                if not saved:
                     # Fenced out by a newer lease holder; return newer decision if available
                     cached_newer = self._adapter.get_decision_by_fingerprint(fp, workspace_id=workspace_id)
                     if cached_newer is not None and cached_newer.validation_passed:
                         flight["decision"] = cached_newer
                         return cached_newer, True
+                    raise RuntimeError("Lease lost before decision commit (fenced out).")
+            else:
+                self._adapter.save_decision(decision, workspace_id=workspace_id)
+
+            if ai_usage:
+                for entry in ai_usage.get("ledger_entries", []):
+                    self._adapter.append_ai_usage(entry, workspace_id=workspace_id)
+
             flight["decision"] = decision
             return decision, False
         except Exception as exc:

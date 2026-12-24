@@ -239,6 +239,18 @@ class StorageAdapter(ABC):
         """Persist an optimization decision scoped to workspace."""
 
     @abstractmethod
+    def save_decision_fenced(
+        self,
+        decision: OptimizationDecision,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        fence_token: int,
+    ) -> bool:
+        """Atomically persist a decision and complete its lease only if (owner_id, fence_token) still match."""
+
+    @abstractmethod
     def get_decision(
         self, decision_id: str, workspace_id: str = DEMO_WORKSPACE_ID
     ) -> OptimizationDecision | None:

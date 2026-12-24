@@ -97,3 +97,76 @@ jobs:
       - name: Tear down Docker Compose stack
         if: always()
         run: docker compose down -v
+
+  playwright-e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: adastra
+          POSTGRES_PASSWORD: adastra_ci_password
+          POSTGRES_DB: adastra_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install backend & run migrations
+        env:
+          PYTHONPATH: .
+          ADASTRA_DATABASE_URL: postgresql+psycopg://adastra:adastra_ci_password@localhost:5432/adastra_e2e
+        run: |
+          pip install -r backend/requirements.txt
+          alembic upgrade head
+      - name: Install frontend & Playwright Chromium
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run build
+      - name: Run full-stack Playwright E2E and capture screenshots
+        env:
+          PYTHONPATH: .
+          ADASTRA_ENVIRONMENT: development
+          ADASTRA_EXECUTION_MODE: demo
+          ADASTRA_STORAGE_BACKEND: postgres
+          ADASTRA_DATABASE_URL: postgresql+psycopg://adastra:adastra_ci_password@localhost:5432/adastra_e2e
+          ADASTRA_AUTH_ENABLED: "false"
+          ADASTRA_AI_ENABLED: "false"
+          ADASTRA_CORS_ORIGINS: '["http://127.0.0.1:3000","http://localhost:3000"]'
+          NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
+          E2E_BASE_URL: http://127.0.0.1:3000
+          E2E_LIVE_BACKEND: "1"
+        run: |
+          uvicorn backend.api.app:app --host 127.0.0.1 --port 8000 &
+          BACKEND_PID=$!
+          (cd frontend && npx next start -H 127.0.0.1 -p 3000) &
+          FRONTEND_PID=$!
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/ready && curl -fsS -o /dev/null http://127.0.0.1:3000/login; then
+              break
+            fi
+            sleep 2
+          done
+          (cd frontend && npx playwright test)
+          kill $BACKEND_PID $FRONTEND_PID || true
+      - name: Upload Playwright screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adastra-e2e-screenshots
+          path: frontend/e2e/screenshots/
+          if-no-files-found: warn

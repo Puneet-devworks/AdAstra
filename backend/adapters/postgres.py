@@ -1181,6 +1181,51 @@ class PostgresStorageAdapter(StorageAdapter):
             media_observations_by_sha=obs_by_sha,
         )
 
+    def save_decision_fenced(
+        self,
+        decision: OptimizationDecision,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        fence_token: int,
+    ) -> bool:
+        now_iso = _utc_now()
+        with self._session_factory() as session:
+            lock_row = (
+                session.query(InflightRequestRow)
+                .filter(
+                    InflightRequestRow.workspace_id == workspace_id,
+                    InflightRequestRow.request_fingerprint == fingerprint,
+                )
+                .with_for_update()
+                .first()
+            )
+            if (
+                lock_row is None
+                or lock_row.owner_id != owner_id
+                or int(lock_row.fence_token or 0) != fence_token
+                or lock_row.status != "running"
+            ):
+                session.commit()
+                return False
+            d_row = DecisionRow(
+                decision_id=decision.decision_id,
+                workspace_id=workspace_id,
+                case_id=decision.case_id,
+                request_fingerprint=decision.request_fingerprint,
+                validation_passed=bool(decision.validation_passed),
+                payload_json=decision.model_dump_json(),
+                created_at=decision.created_at,
+            )
+            session.merge(d_row)
+            lock_row.status = "completed"
+            lock_row.decision_id = decision.decision_id
+            lock_row.error_message = None
+            lock_row.updated_at = now_iso
+            session.commit()
+            return True
+
     def save_decision(
         self, decision: OptimizationDecision, workspace_id: str = DEMO_WORKSPACE_ID
     ) -> None:

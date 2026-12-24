@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import time
+import uuid
+
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -12,6 +17,9 @@ from backend.api.dependencies import get_provider_registry, get_storage_adapter
 from backend.api.v1.router import api_v1_router
 from backend.config import Settings, get_settings
 from backend.models.schemas import ErrorResponse, HealthResponse, ReadinessResponse
+from backend.providers.gateway import redact_secrets
+
+_logger = logging.getLogger("adastra.api")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -37,6 +45,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @application.middleware("http")
+    async def request_correlation_and_logging(request: Request, call_next):
+        req_id = request.headers.get("X-Request-Id") or f"req_{uuid.uuid4().hex[:12]}"
+        request.state.request_id = req_id
+        t0 = time.monotonic()
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            duration_ms = round((time.monotonic() - t0) * 1000, 2)
+            _logger.error(
+                json.dumps(
+                    {
+                        "event": "http_unhandled_error",
+                        "request_id": req_id,
+                        "method": request.method,
+                        "path": request.url.path,
+                        "duration_ms": duration_ms,
+                        "error": redact_secrets(str(exc)),
+                    }
+                )
+            )
+            err = ErrorResponse(
+                error="internal_error",
+                message="An unexpected error occurred.",
+                details={"request_id": req_id},
+            )
+            return JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content=err.model_dump(),
+                headers={"X-Request-Id": req_id},
+            )
+        duration_ms = round((time.monotonic() - t0) * 1000, 2)
+        response.headers["X-Request-Id"] = req_id
+        if request.url.path not in ("/health", "/ready"):
+            _logger.info(
+                json.dumps(
+                    {
+                        "event": "http_request",
+                        "request_id": req_id,
+                        "method": request.method,
+                        "path": request.url.path,
+                        "status_code": response.status_code,
+                        "duration_ms": duration_ms,
+                    }
+                )
+            )
+        return response
 
     @application.exception_handler(HTTPException)
     async def http_exception_handler(_: Request, exc: HTTPException) -> JSONResponse:

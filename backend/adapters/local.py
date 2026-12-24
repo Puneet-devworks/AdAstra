@@ -855,6 +855,59 @@ class LocalStorageAdapter(StorageAdapter):
             media_observations_by_sha=obs_by_sha,
         )
 
+    def save_decision_fenced(
+        self,
+        decision: OptimizationDecision,
+        *,
+        workspace_id: str,
+        fingerprint: str,
+        owner_id: str,
+        fence_token: int,
+    ) -> bool:
+        now_iso = _utc_now()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT owner_id, fence_token, status FROM inflight_requests
+                WHERE workspace_id = ? AND request_fingerprint = ?
+                """,
+                (workspace_id, fingerprint),
+            ).fetchone()
+            if (
+                not row
+                or row["owner_id"] != owner_id
+                or int(row["fence_token"] or 0) != fence_token
+                or row["status"] != "running"
+            ):
+                return False
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO decisions
+                (decision_id, workspace_id, case_id, request_fingerprint, validation_passed, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    decision.decision_id,
+                    workspace_id,
+                    decision.case_id,
+                    decision.request_fingerprint,
+                    1 if decision.validation_passed else 0,
+                    decision.model_dump_json(),
+                    decision.created_at,
+                ),
+            )
+            self._conn.execute(
+                """
+                UPDATE inflight_requests
+                SET status = 'completed', decision_id = ?, error_message = NULL, updated_at = ?
+                WHERE workspace_id = ? AND request_fingerprint = ?
+                  AND owner_id = ? AND fence_token = ?
+                """,
+                (decision.decision_id, now_iso, workspace_id, fingerprint, owner_id, fence_token),
+            )
+            self._conn.commit()
+            return True
+
     def save_decision(
         self, decision: OptimizationDecision, workspace_id: str = DEMO_WORKSPACE_ID
     ) -> None:

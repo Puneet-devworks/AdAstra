@@ -297,6 +297,10 @@ class AIGateway:
                 cancel_event=cancel_event,
             )
             accepts_gov = self._supports_governor_kwarg(prov)
+            if not accepts_gov and self._settings.environment in ("production", "staging"):
+                raise FatalApiError(
+                    f"Paid production provider '{pid}' must accept a DurableUsageGovernor."
+                )
 
             for attempt in range(self._max_retries + 1):
                 if cancel_event is not None and cancel_event.is_set():
