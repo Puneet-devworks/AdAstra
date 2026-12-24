@@ -170,3 +170,62 @@ def test_postgres_atomic_save_decision_fenced() -> None:
         owner_id="p1",
         fence_token=f1,
     ) is True
+
+
+def test_cors_headers_preserved_on_sanitized_500_for_allowed_origin_only() -> None:
+    cfg = Settings(
+        environment="development",
+        execution_mode="demo",
+        auth_enabled=False,
+        cors_origins=["http://127.0.0.1:3000"],
+        cors_allow_credentials=True,
+    )
+    app = create_app(cfg)
+
+    @app.get("/_test_boom")
+    def _boom() -> None:
+        raise RuntimeError("secret sk-1234567890abcdefghijklmnop boom")
+
+    client = TestClient(app, raise_server_exceptions=False)
+
+    # Allowed origin must receive CORS headers even on sanitized 500
+    r_ok = client.get("/_test_boom", headers={"Origin": "http://127.0.0.1:3000"})
+    assert r_ok.status_code == 500
+    assert r_ok.headers.get("access-control-allow-origin") == "http://127.0.0.1:3000"
+    assert r_ok.headers.get("access-control-allow-credentials") == "true"
+    assert r_ok.headers.get("x-request-id", "").startswith("req_")
+    assert "sk-" not in r_ok.text
+
+    # Disallowed origin must NOT receive Access-Control-Allow-Origin
+    r_bad = client.get("/_test_boom", headers={"Origin": "https://evil.example"})
+    assert r_bad.status_code == 500
+    assert "access-control-allow-origin" not in r_bad.headers
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ADASTRA_TEST_DATABASE_URL"),
+    reason="ADASTRA_TEST_DATABASE_URL not configured",
+)
+def test_postgres_concurrent_quota_initialization() -> None:
+    import uuid
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend.adapters.postgres import PostgresStorageAdapter
+
+    db_url = os.environ["ADASTRA_TEST_DATABASE_URL"]
+    pg1 = PostgresStorageAdapter(database_url=db_url, seed_demo=True)
+    pg2 = PostgresStorageAdapter(database_url=db_url, seed_demo=False)
+    ws_id = f"ws_quota_race_{uuid.uuid4().hex[:8]}"
+
+    def _init(idx: int) -> dict[str, Any]:
+        adapter = pg1 if idx % 2 == 0 else pg2
+        if idx % 3 == 0:
+            return adapter.get_ai_usage_summary(ws_id)
+        return adapter.get_ai_quota(ws_id)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_init, range(12)))
+
+    assert len(results) == 12
+    for r in results:
+        assert r["workspace_id"] == ws_id

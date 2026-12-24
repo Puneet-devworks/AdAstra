@@ -38,14 +38,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json",
     )
 
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=cfg.cors_origins,
-        allow_credentials=cfg.cors_allow_credentials,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     @application.middleware("http")
     async def request_correlation_and_logging(request: Request, call_next):
         req_id = request.headers.get("X-Request-Id") or f"req_{uuid.uuid4().hex[:12]}"
@@ -93,6 +85,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             )
         return response
+
+    # Registered AFTER http middleware so CORSMiddleware is outermost and
+    # attaches CORS headers to sanitized 500 responses for allowed origins only.
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_origins,
+        allow_credentials=cfg.cors_allow_credentials,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     @application.exception_handler(HTTPException)
     async def http_exception_handler(_: Request, exc: HTTPException) -> JSONResponse:

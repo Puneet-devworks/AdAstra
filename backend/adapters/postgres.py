@@ -1333,18 +1333,45 @@ class PostgresStorageAdapter(StorageAdapter):
             q = q.with_for_update()
         row = q.first()
         if row is None:
-            row = AIWorkspaceQuotaRow(
-                workspace_id=workspace_id,
-                max_api_calls=default_calls,
-                max_total_tokens=default_tokens,
-                max_cost_usd=default_cost_usd,
-                max_concurrent_requests=4,
-                rate_limit_per_minute=30,
-                allow_unpriced_models=False,
-                updated_at=_utc_now(),
-            )
-            session.add(row)
-            session.flush()
+            if session.bind and session.bind.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+                stmt = (
+                    pg_insert(AIWorkspaceQuotaRow)
+                    .values(
+                        workspace_id=workspace_id,
+                        max_api_calls=default_calls,
+                        max_total_tokens=default_tokens,
+                        max_cost_usd=default_cost_usd,
+                        max_concurrent_requests=4,
+                        rate_limit_per_minute=30,
+                        allow_unpriced_models=False,
+                        updated_at=_utc_now(),
+                    )
+                    .on_conflict_do_nothing(index_elements=["workspace_id"])
+                )
+                session.execute(stmt)
+                session.flush()
+            else:
+                try:
+                    with session.begin_nested():
+                        session.add(
+                            AIWorkspaceQuotaRow(
+                                workspace_id=workspace_id,
+                                max_api_calls=default_calls,
+                                max_total_tokens=default_tokens,
+                                max_cost_usd=default_cost_usd,
+                                max_concurrent_requests=4,
+                                rate_limit_per_minute=30,
+                                allow_unpriced_models=False,
+                                updated_at=_utc_now(),
+                            )
+                        )
+                        session.flush()
+                except IntegrityError:
+                    pass
+            row = q.first()
+            assert row is not None
         return row
 
     @staticmethod
