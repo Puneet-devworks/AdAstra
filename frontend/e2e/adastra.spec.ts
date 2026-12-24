@@ -219,7 +219,7 @@ test("core customer journey and screenshots", async ({ page }, testInfo) => {
   await page.goto("/optimizer");
   await page.waitForLoadState("networkidle");
   await page.getByRole("button", { name: "Run Optimization" }).click();
-  await expect(page.getByText(/dec_/)).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText(/dec_/).first()).toBeVisible({ timeout: 15000 });
 
   // Architecture must not appear in primary navigation
   await expect(page.locator("nav[aria-label='Primary navigation']")).not.toContainText("Architecture");
