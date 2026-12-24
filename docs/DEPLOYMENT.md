@@ -79,11 +79,17 @@
 - **Frontend (Cloudflare Pages)**
   - Root directory: `frontend`
   - Framework preset: `Next.js (Static HTML Export)`
-  - Build command: `npm run build` (with `NEXT_OUTPUT=export` in environment variables)
+  - Build command: `npm run build` (or `npm run build:pages`)
   - Build output directory: `out`
   - Node.js version: `22`
-  - Edge redirects & security headers: committed in `frontend/public/_redirects` and `frontend/public/_headers` (copied automatically into `out/`).
-  - No Cloudflare Workers, middleware, or SSR runtime required.
+  - Pages Function proxy: `frontend/functions/api/[[path]].js` (plus repo-root re-export `functions/api/[[path]].js` so Functions discovery succeeds whether Root directory is `frontend` or `/`).
+  - Routing manifest, redirects & security headers: committed in `frontend/public/_routes.json` (`include: ["/api/*"]`), `frontend/public/_redirects`, and `frontend/public/_headers` (copied automatically into `out/`).
+  - Required server-side Pages Function env var: `ADASTRA_BACKEND_URL=https://p01--adastra-backend--5yrfnp5xyvbl.code.run` (production Northflank URL; never prefix with `NEXT_PUBLIC_`).
+  - Troubleshooting `/api/v1/*` returning HTML `404`:
+    1. Verify **Root directory** is `frontend` and **Build output directory** is `out` in Cloudflare Pages → Settings → Builds & deployments.
+    2. Verify `ADASTRA_BACKEND_URL` is set under **Environment variables** for **Production** (and **Preview** if testing previews), then trigger a fresh deployment (Cloudflare Pages binds Functions env vars on deploy).
+    3. Verify `curl -i https://adastra-5j1.pages.dev/api/v1/system/capabilities` returns `HTTP/2 200`, `content-type: application/json`, and `cache-control: no-store, private`.
+    4. Locally compile and inspect Functions with `npx wrangler pages functions build frontend/functions --outdir=.wrangler-fn-build`.
 - **Backend (Northflank)**
   - Dockerfile: `backend/Dockerfile` (runs as non-root UID `10001`)
   - Pre-deploy migration job: `alembic upgrade head`

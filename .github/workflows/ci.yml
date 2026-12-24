@@ -72,6 +72,10 @@ jobs:
           test -f out/auth/callback/index.html
           test -f out/_redirects
           test -f out/_headers
+          test -f out/_routes.json
+          npx --yes wrangler pages functions build functions --outdir=.wrangler-fn-build
+          test -f .wrangler-fn-build/index.js
+          rm -rf .wrangler-fn-build
 
   docker-smoke:
     runs-on: ubuntu-latest

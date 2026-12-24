@@ -147,6 +147,43 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // Fail closed: never render protected workspace content without a verified session.
+  if (!auth || !auth.authenticated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
+        <div role="alert" className="card w-full max-w-md p-8 text-center">
+          <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-300">
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.67 1.73-3L13.73 4c-.77-1.33-2.69-1.33-3.46 0L3.34 16c-.77 1.33.19 3 1.73 3z" />
+            </svg>
+          </div>
+          <h1 className="text-lg font-semibold text-slate-900 dark:text-white">
+            Unable to verify session
+          </h1>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            {sessionError ?? "The authentication service is temporarily unavailable. Please try again."}
+          </p>
+          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setSessionError(null);
+                refreshAuth();
+              }}
+              className="btn-primary text-sm"
+            >
+              Retry
+            </button>
+            <Link href="/login" className="btn-secondary text-sm">
+              Return to Sign In
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between">
       <div>
